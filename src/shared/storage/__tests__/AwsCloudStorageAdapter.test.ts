@@ -385,4 +385,70 @@ describe('AwsCloudStorageAdapter', () => {
       await expect(adapter.syncLatestExpensesFromCloud()).rejects.toThrow('status 500');
     });
   });
+
+  describe('getExpensesForDate', () => {
+    const row = (id: string, date: string, syncStatus: 'SYNCED' | 'PENDING_SYNC' = 'SYNCED') => ({
+      expenseId: id,
+      date,
+      amount: 10,
+      categoryId: 'cat_misc_gifts',
+      categoryName: 'Miscellaneous - Gifts',
+      enteredBy: 'Mike',
+      splitGroupId: 'split_1',
+      syncStatus,
+    });
+    const seed = (value: ReturnType<typeof row>) => mockLocal.saveExpense(value as never);
+    const respondWith = (expenses: unknown[]) =>
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => ({ expenses }),
+      } as unknown as Response);
+
+    beforeEach(() => {
+      vi.spyOn(AuthService, 'isAuthenticated').mockReturnValue(true);
+      vi.spyOn(AuthService, 'getIdToken').mockResolvedValue('mock_token');
+    });
+
+    it('requests one day, adds new rows and removes rows deleted elsewhere', async () => {
+      await seed(row('exp_deleted', '2026-09-05'));
+      await seed(row('exp_unsent', '2026-09-05', 'PENDING_SYNC'));
+      await seed(row('exp_other_day', '2026-09-06'));
+      const fetchSpy = respondWith([row('exp_added', '2026-09-05')]);
+
+      const rows = await adapter.getExpensesForDate('2026-09-05');
+
+      expect(fetchSpy).toHaveBeenCalledWith(expect.stringContaining('/api/expenses?date=2026-09-05'), expect.anything());
+      expect(rows.map(e => e.expenseId).sort()).toEqual(['exp_added', 'exp_unsent']);
+      expect((await mockLocal.getExpenses(2026, 9)).map(e => e.expenseId)).toContain('exp_other_day');
+    });
+
+    it('ignores other days returned by a backend without the date filter', async () => {
+      respondWith([row('exp_other_day', '2026-09-06')]);
+
+      expect(await adapter.getExpensesForDate('2026-09-05')).toEqual([]);
+      expect(await mockLocal.getExpenses(2026, 9)).toEqual([]);
+    });
+
+    it('keeps the cached rows when the request fails', async () => {
+      await seed(row('exp_cached', '2026-09-05'));
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: false, status: 500 } as unknown as Response);
+
+      const rows = await adapter.getExpensesForDate('2026-09-05');
+
+      expect(rows.map(e => e.expenseId)).toEqual(['exp_cached']);
+    });
+  });
+
+  it('reads categories from the cache only once automatic refresh is off', async () => {
+    vi.spyOn(AuthService, 'isAuthenticated').mockReturnValue(true);
+    vi.spyOn(AuthService, 'getIdToken').mockResolvedValue('mock_token');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: false, status: 500 } as unknown as Response);
+    adapter.setAutoCategoryRefresh(false);
+
+    await adapter.getCategories();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    await expect(adapter.refreshCategories()).rejects.toThrow('status 500');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
 });
