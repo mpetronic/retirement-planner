@@ -1838,6 +1838,11 @@ export const ExpenserApp: React.FC = () => {
               type="text"
               value={notes}
               onChange={e => setNotes(e.target.value)}
+              // The keyboard's action key only closes the keyboard; logging stays a deliberate tap
+              enterKeyHint="done"
+              onKeyDown={e => {
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
               placeholder="Note (optional, e.g. Costco, dinner tag)..."
               className="w-full bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none"
             />
