@@ -1855,7 +1855,7 @@ export const ExpenserApp: React.FC = () => {
         </div>
 
         {/* Touch Numeric Keypad */}
-        <div className="grid grid-cols-3 gap-2 flex-1 min-h-[200px] items-stretch">
+        <div className="grid grid-cols-3 grid-rows-4 gap-2 flex-1 min-h-0 items-stretch">
           {['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'BACKSPACE'].map(key => {
             const isBackspace = key === 'BACKSPACE';
             return (
@@ -1865,7 +1865,7 @@ export const ExpenserApp: React.FC = () => {
                 onClick={() => handleKeypadPress(key)}
                 aria-label={isBackspace ? 'Backspace' : key}
                 title={isBackspace ? 'Backspace' : undefined}
-                className={`h-full min-h-[44px] rounded-xl sm:rounded-2xl font-bold text-xl sm:text-2xl flex items-center justify-center transition-all active:scale-95 shadow-sm cursor-pointer ${
+                className={`h-full min-h-0 rounded-xl sm:rounded-2xl font-bold text-xl sm:text-2xl flex items-center justify-center transition-all active:scale-95 shadow-sm cursor-pointer ${
                   isBackspace
                     ? 'bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-800'
                     : 'bg-slate-900 hover:bg-slate-800/90 text-white border border-slate-800/80 hover:border-slate-700'
@@ -2566,7 +2566,7 @@ export const ExpenserApp: React.FC = () => {
 
   if (isSimulatePhone && !isMobileOrPwa) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-start sm:justify-center p-2 sm:p-4 selection:bg-emerald-500/30 font-sans antialiased overflow-y-auto">
+      <div className="h-screen bg-slate-950 flex flex-col items-center justify-start sm:[justify-content:safe_center] p-2 sm:p-4 selection:bg-emerald-500/30 font-sans antialiased overflow-y-auto">
         {/* Simulator Control Banner */}
         <div className="mb-2 flex items-center justify-between w-full max-w-[380px] px-2 text-xs text-slate-400 shrink-0">
           <div className="flex items-center space-x-2">
@@ -2610,8 +2610,9 @@ export const ExpenserApp: React.FC = () => {
     );
   }
 
+  // Pinned to the visible screen rather than sized in vh units, which can be taller than it on phones
   return (
-    <div className="h-screen h-[100dvh] max-h-screen max-h-[100dvh] overflow-hidden bg-slate-950 text-slate-100 flex flex-col select-none font-sans antialiased w-full max-w-md mx-auto shadow-2xl relative sm:border-x sm:border-slate-800/60 pb-safe">
+    <div className="fixed inset-0 overflow-hidden bg-slate-950 text-slate-100 flex flex-col select-none font-sans antialiased w-full max-w-md mx-auto shadow-2xl sm:border-x sm:border-slate-800/60 pb-safe">
       {appContent}
     </div>
   );
