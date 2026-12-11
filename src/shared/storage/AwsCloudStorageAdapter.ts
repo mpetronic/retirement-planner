@@ -23,6 +23,7 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
   private flushInFlight: Promise<{ syncedCount: number; errors: number }> | null = null;
   private flushRerunRequested: boolean = false;
   private lastSyncError: string | null = null;
+  private autoRefreshCategories: boolean = true;
   // Category pushes are serialized so a catalog sync of dozens of items does not
   // fan out into dozens of concurrent Lambda invocations (account limit is low).
   private categoryPushChain: Promise<void> = Promise.resolve();
@@ -86,9 +87,18 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
 
   // --- Category Operations ---
 
-  /** Invalidate in-memory category cache timestamp so next call fetches fresh data */
-  public invalidateCategoryCache(): void {
-    this.lastCategorySyncTime = 0;
+  /**
+   * When disabled, category reads come from the local cache only and the cloud is contacted just
+   * for an explicit refresh. Used by the Expenser, which schedules its own syncs.
+   */
+  public setAutoCategoryRefresh(enabled: boolean): void {
+    this.autoRefreshCategories = enabled;
+  }
+
+  /** Pulls categories from the cloud now. Unlike getCategories(), a failure is thrown. */
+  public async refreshCategories(): Promise<void> {
+    this.lastCategorySyncTime = Date.now();
+    await this.syncCategoriesFromCloud();
   }
 
   async getCategories(forceRefresh: boolean = false): Promise<ExpenseCategory[]> {
@@ -96,7 +106,7 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
     const isExpired = now - this.lastCategorySyncTime > this.CATEGORY_CACHE_TTL_MS;
 
     if (typeof window !== 'undefined' && navigator.onLine && AuthService.isAuthenticated()) {
-      if (forceRefresh || isExpired) {
+      if (forceRefresh || (this.autoRefreshCategories && isExpired)) {
         this.lastCategorySyncTime = now;
         try {
           await this.syncCategoriesFromCloud();
@@ -123,7 +133,9 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
         headers,
       });
 
-      if (!response.ok) return;
+      if (!response.ok) {
+        throw new Error(`Failed to fetch categories (status ${response.status})`);
+      }
 
       const data = await response.json();
       const remoteCats: ExpenseCategory[] = Array.isArray(data)
@@ -246,6 +258,60 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
     }
 
     return this.localAdapter.getExpenses(year, month);
+  }
+
+  /** Expenses already cached on this device; never contacts the cloud. */
+  async getCachedExpenses(year: number, month?: number): Promise<ActualExpense[]> {
+    return this.localAdapter.getExpenses(year, month);
+  }
+
+  /**
+   * The expenses of a single day (YYYY-MM-DD), refreshed from the cloud when reachable. Synced
+   * local rows for that day that the cloud no longer has are removed. Falls back to the cache.
+   */
+  async getExpensesForDate(date: string): Promise<ActualExpense[]> {
+    const readLocalDay = async (): Promise<ActualExpense[]> => {
+      const monthRows = await this.localAdapter.getExpenses(Number(date.slice(0, 4)), Number(date.slice(5, 7)));
+      return monthRows.filter(exp => exp.date === date);
+    };
+
+    if (typeof window !== 'undefined' && navigator.onLine && AuthService.isAuthenticated()) {
+      try {
+        await this.syncExpensesForDate(date, readLocalDay);
+      } catch (err) {
+        console.warn('Expense day refresh failed, using local cache:', err);
+      }
+    }
+
+    return readLocalDay();
+  }
+
+  private async syncExpensesForDate(date: string, readLocalDay: () => Promise<ActualExpense[]>): Promise<void> {
+    const headers = await this.getAuthHeaders();
+    if (!headers) return;
+
+    const response = await fetch(`${this.getApiEndpoint()}/api/expenses?date=${encodeURIComponent(date)}`, {
+      method: 'GET',
+      headers,
+    });
+    if (!response.ok) return;
+
+    const data = await response.json();
+    if (!Array.isArray(data.expenses)) return;
+    // Filtered here too, so a backend without the date filter cannot widen the merge
+    const remoteDay = (data.expenses as ActualExpense[]).filter(exp => exp.date === date);
+    const remoteIds = new Set(remoteDay.map(exp => exp.expenseId));
+
+    const pending = await this.localAdapter.getPendingSyncExpenses();
+    const pendingIds = new Set(pending.map(p => p.expenseId));
+
+    for (const localExp of await readLocalDay()) {
+      if (!remoteIds.has(localExp.expenseId) && !pendingIds.has(localExp.expenseId) && localExp.syncStatus !== 'PENDING_SYNC') {
+        await this.localAdapter.deleteExpense(localExp.expenseId);
+      }
+    }
+
+    await this.mergeRemoteExpenses(remoteDay, pendingIds);
   }
 
   private async syncExpensesFromCloud(year: number, month?: number): Promise<void> {

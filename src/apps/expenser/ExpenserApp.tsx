@@ -49,6 +49,12 @@ import {
   type SplitReceiptResult,
 } from '../../components/SplitReceiptDialog';
 import { decideExpenseCacheReset, EXPENSE_SCHEMA_VERSION } from '../../shared/storage/expenseCacheReset';
+import {
+  clearLastExpenserSync,
+  isExpenserSyncStale,
+  readLastExpenserSync,
+  recordExpenserSync,
+} from '../../shared/storage/expenserSyncFreshness';
 import { emptyBlock, fromCents, newBlockKey, newSplitGroupId, toCents } from '../../utils/expenseSplit';
 import {
   getPlannerExpenseCatalog,
@@ -117,7 +123,12 @@ const checkIsMobileOrInstalledPwa = (): boolean => {
 };
 
 export const ExpenserApp: React.FC = () => {
-  const adapter = useMemo(() => getStorageAdapter(), []);
+  const adapter = useMemo(() => {
+    const storage = getStorageAdapter();
+    // Launching the app must not wait on the cloud; categories refresh only during a sync
+    if (storage instanceof AwsCloudStorageAdapter) storage.setAutoCategoryRefresh(false);
+    return storage;
+  }, []);
   const [payerName, setPayerName] = useState<string>(() => resolveLoggedInPayerName());
 
   // State
@@ -627,7 +638,8 @@ export const ExpenserApp: React.FC = () => {
   };
 
   // Synchronize Planner categories & settings with AWS cloud
-  const syncPlanAndCategories = useCallback(async (isManual = false): Promise<boolean> => {
+  const syncInFlightRef = useRef<Promise<boolean> | null>(null);
+  const runSync = useCallback(async (isManual: boolean): Promise<boolean> => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       if (isManual) {
         setSyncFeedback({ message: 'Offline - cannot sync with cloud', type: 'error' });
@@ -645,20 +657,31 @@ export const ExpenserApp: React.FC = () => {
 
     setIsSyncingPlan(true);
     try {
+      // An expired session makes the calls below no-ops, which must not count as a sync
+      if (!(await AuthService.getIdToken())) {
+        throw new Error('No valid sign-in token');
+      }
+
       // 1. Sync remote plan from AWS DynamoDB to localStorage
       const result = await PlanSyncService.syncPlanNow();
 
-      // 2. Invalidate in-memory category cache and flush pending items
+      // 2. Refresh categories and flush pending items
+      let isComplete = true;
       if (adapter instanceof AwsCloudStorageAdapter) {
-        adapter.invalidateCategoryCache();
-        await adapter.getCategories(true);
+        await adapter.refreshCategories().catch(err => {
+          isComplete = false;
+          console.warn('Category refresh failed:', err);
+        });
         await adapter.flushPendingExpenses();
         // Pull the newest household expenses so a spouse's entries merge into Recent.
         // Failure here must not fail the plan/category sync.
         await adapter.syncLatestExpensesFromCloud().catch(err => {
+          isComplete = false;
           console.warn('Latest expenses pull failed:', err);
         });
       }
+      // Only a complete sync starts the freshness window, so a partial one is retried
+      if (isComplete) recordExpenserSync();
 
       // 3. Reload Expenser local state
       await loadData();
@@ -684,18 +707,30 @@ export const ExpenserApp: React.FC = () => {
     }
   }, [adapter, loadData]);
 
-  // Automatic throttled background sync of plan & categories on app startup / resume (15-min TTL)
+  // Only one sync runs at a time; a request made meanwhile shares its result
+  const syncPlanAndCategories = useCallback((isManual = false): Promise<boolean> => {
+    if (!syncInFlightRef.current) {
+      syncInFlightRef.current = runSync(isManual).finally(() => {
+        syncInFlightRef.current = null;
+      });
+    }
+    return syncInFlightRef.current;
+  }, [runSync]);
+
+  // Held in a ref so the automatic checks below do not re-run when the callback changes
+  const syncRef = useRef(syncPlanAndCategories);
   useEffect(() => {
-    const PLAN_SYNC_TTL_MS = 15 * 60 * 1000;
+    syncRef.current = syncPlanAndCategories;
+  }, [syncPlanAndCategories]);
+
+  // Automatic sync on app startup / resume, only when the last one is stale
+  useEffect(() => {
     const checkAndSyncPlan = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (!AuthService.isAuthenticated()) return;
-      const lastSyncRaw = typeof window !== 'undefined' ? window.localStorage.getItem('retirement_planner_plan_synced_at') : null;
-      const lastSyncTime = lastSyncRaw ? new Date(lastSyncRaw).getTime() : 0;
-      const now = Date.now();
-      if (now - lastSyncTime > PLAN_SYNC_TTL_MS) {
-        syncPlanAndCategories(false).catch(() => {});
+      if (isExpenserSyncStale(readLastExpenserSync())) {
+        void syncRef.current(false);
       }
     };
 
@@ -706,7 +741,21 @@ export const ExpenserApp: React.FC = () => {
       document.removeEventListener('visibilitychange', checkAndSyncPlan);
       window.removeEventListener('online', checkAndSyncPlan);
     };
-  }, [syncPlanAndCategories]);
+  }, []);
+
+  // Signing in or switching accounts syncs right away. Token refreshes keep the same email.
+  const signedInEmailRef = useRef<string>(AuthService.getSession()?.email || '');
+  useEffect(
+    () =>
+      AuthService.subscribe(session => {
+        const email = session?.email || '';
+        if (email === signedInEmailRef.current) return;
+        signedInEmailRef.current = email;
+        clearLastExpenserSync();
+        if (email) void syncRef.current(false);
+      }),
+    []
+  );
 
   // Pull-To-Refresh Touch Gesture Handlers
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -986,7 +1035,10 @@ export const ExpenserApp: React.FC = () => {
   // All stored rows of one split receipt
   const fetchSplitGroupRows = useCallback(
     async (groupId: string, date: string): Promise<ActualExpense[]> => {
-      const rows = await adapter.getExpenses(Number(date.slice(0, 4)));
+      const rows =
+        adapter instanceof AwsCloudStorageAdapter
+          ? await adapter.getExpensesForDate(date)
+          : await adapter.getExpenses(Number(date.slice(0, 4)));
       return rows.filter(row => row.splitGroupId === groupId);
     },
     [adapter]
@@ -1001,7 +1053,12 @@ export const ExpenserApp: React.FC = () => {
     }
     let cancelled = false;
     const years = [...new Set(splitRows.map(exp => Number(exp.date.slice(0, 4))))];
-    Promise.all(years.map(year => adapter.getExpenses(year)))
+    // Totals come from the local cache so showing the list never waits on the cloud
+    Promise.all(
+      years.map(year =>
+        adapter instanceof AwsCloudStorageAdapter ? adapter.getCachedExpenses(year) : adapter.getExpenses(year)
+      )
+    )
       .then(perYear => {
         if (cancelled) return;
         const totals: Record<string, { cents: number; count: number }> = {};
@@ -1059,7 +1116,11 @@ export const ExpenserApp: React.FC = () => {
   const openSplitGroupEditor = async (exp: ActualExpense) => {
     if (!exp.splitGroupId) return;
     const rows = await fetchSplitGroupRows(exp.splitGroupId, exp.date);
-    if (rows.length === 0) return;
+    if (rows.length === 0) {
+      // Removed or moved on another device
+      await loadData();
+      return;
+    }
     setSplitError(null);
     setSplitDialog({
       mode: 'edit',
@@ -1152,6 +1213,10 @@ export const ExpenserApp: React.FC = () => {
     const target = recentExpenses.find(exp => exp.expenseId === id);
     if (target?.splitGroupId) {
       const rows = await fetchSplitGroupRows(target.splitGroupId, target.date);
+      if (rows.length === 0) {
+        await loadData();
+        return;
+      }
       if (!window.confirm(`This is part of a split receipt. Delete all ${rows.length} categories?`)) return;
       await deleteSplitGroupRows(rows);
       await loadData();
@@ -1284,19 +1349,18 @@ export const ExpenserApp: React.FC = () => {
             }`}
           >
             {isOnline ? (
-              <>
-                {isSyncingPlan ? (
-                  <>
-                    <RefreshCw className="w-3 h-3 text-cyan-400 animate-spin" />
-                    <span>Syncing...</span>
-                  </>
-                ) : (
-                  <>
-                    <span className={`w-1.5 h-1.5 rounded-full ${pendingCount > 0 ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
-                    <span>{pendingCount > 0 ? `${pendingCount} Queued` : 'Synced'}</span>
-                  </>
+              // The label stays in place while hidden, so the pill never changes size during a sync
+              <span className="relative flex items-center">
+                <span className={`flex items-center space-x-1.5 ${isSyncingPlan ? 'invisible' : ''}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${pendingCount > 0 ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
+                  <span>{pendingCount > 0 ? `${pendingCount} Queued` : 'Synced'}</span>
+                </span>
+                {isSyncingPlan && (
+                  <span role="status" aria-label="Syncing" className="absolute inset-0 flex items-center justify-center">
+                    <RefreshCw className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+                  </span>
                 )}
-              </>
+              </span>
             ) : (
               <>
                 <WifiOff className="w-3 h-3 text-rose-400" />
@@ -1338,27 +1402,20 @@ export const ExpenserApp: React.FC = () => {
         </div>
       </header>
 
-      {/* Pull-To-Refresh Indicator */}
-      {(pullDistance > 0 || isSyncingPlan) && (
-        <div
-          className="w-full overflow-hidden transition-all duration-150 ease-out flex items-center justify-center pointer-events-none z-20 shrink-0"
-          style={{
-            height: isSyncingPlan ? '42px' : `${pullDistance}px`,
-            opacity: isSyncingPlan ? 1 : Math.min(1, pullDistance / 35),
-          }}
-        >
-          <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/95 border border-slate-700/80 shadow-lg text-xs font-medium text-slate-200">
-            <RefreshCw
-              className={`w-3.5 h-3.5 text-emerald-400 ${isSyncingPlan ? 'animate-spin' : ''}`}
-              style={{ transform: !isSyncingPlan ? `rotate(${pullDistance * 4}deg)` : undefined }}
-            />
-            <span>
-              {isSyncingPlan
-                ? 'Syncing categories...'
-                : pullDistance >= 55
-                ? 'Release to sync categories'
-                : 'Pull down to refresh'}
-            </span>
+      {/* Pull-To-Refresh Indicator: floats over the content so nothing below it moves */}
+      {pullDistance > 0 && !isSyncingPlan && (
+        <div className="relative h-0 w-full z-40 pointer-events-none">
+          <div
+            className="absolute inset-x-0 top-0 overflow-hidden flex items-center justify-center"
+            style={{ height: `${pullDistance}px`, opacity: Math.min(1, pullDistance / 35) }}
+          >
+            <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/95 border border-slate-700/80 shadow-lg text-xs font-medium text-slate-200">
+              <RefreshCw
+                className="w-3.5 h-3.5 text-emerald-400"
+                style={{ transform: `rotate(${pullDistance * 4}deg)` }}
+              />
+              <span>{pullDistance >= 55 ? 'Release to sync categories' : 'Pull down to refresh'}</span>
+            </div>
           </div>
         </div>
       )}
@@ -1781,6 +1838,11 @@ export const ExpenserApp: React.FC = () => {
               type="text"
               value={notes}
               onChange={e => setNotes(e.target.value)}
+              // The keyboard's action key only closes the keyboard; logging stays a deliberate tap
+              enterKeyHint="done"
+              onKeyDown={e => {
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
               placeholder="Note (optional, e.g. Costco, dinner tag)..."
               className="w-full bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none"
             />
@@ -1798,7 +1860,7 @@ export const ExpenserApp: React.FC = () => {
         </div>
 
         {/* Touch Numeric Keypad */}
-        <div className="grid grid-cols-3 gap-2 flex-1 min-h-[200px] items-stretch">
+        <div className="grid grid-cols-3 grid-rows-4 gap-2 flex-1 min-h-0 items-stretch">
           {['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'BACKSPACE'].map(key => {
             const isBackspace = key === 'BACKSPACE';
             return (
@@ -1808,7 +1870,7 @@ export const ExpenserApp: React.FC = () => {
                 onClick={() => handleKeypadPress(key)}
                 aria-label={isBackspace ? 'Backspace' : key}
                 title={isBackspace ? 'Backspace' : undefined}
-                className={`h-full min-h-[44px] rounded-xl sm:rounded-2xl font-bold text-xl sm:text-2xl flex items-center justify-center transition-all active:scale-95 shadow-sm cursor-pointer ${
+                className={`h-full min-h-0 rounded-xl sm:rounded-2xl font-bold text-xl sm:text-2xl flex items-center justify-center transition-all active:scale-95 shadow-sm cursor-pointer ${
                   isBackspace
                     ? 'bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-800'
                     : 'bg-slate-900 hover:bg-slate-800/90 text-white border border-slate-800/80 hover:border-slate-700'
@@ -2509,7 +2571,7 @@ export const ExpenserApp: React.FC = () => {
 
   if (isSimulatePhone && !isMobileOrPwa) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-start sm:justify-center p-2 sm:p-4 selection:bg-emerald-500/30 font-sans antialiased overflow-y-auto">
+      <div className="h-screen bg-slate-950 flex flex-col items-center justify-start sm:[justify-content:safe_center] p-2 sm:p-4 selection:bg-emerald-500/30 font-sans antialiased overflow-y-auto">
         {/* Simulator Control Banner */}
         <div className="mb-2 flex items-center justify-between w-full max-w-[380px] px-2 text-xs text-slate-400 shrink-0">
           <div className="flex items-center space-x-2">
@@ -2553,8 +2615,9 @@ export const ExpenserApp: React.FC = () => {
     );
   }
 
+  // Pinned to the visible screen rather than sized in vh units, which can be taller than it on phones
   return (
-    <div className="h-screen h-[100dvh] max-h-screen max-h-[100dvh] overflow-hidden bg-slate-950 text-slate-100 flex flex-col select-none font-sans antialiased w-full max-w-md mx-auto shadow-2xl relative sm:border-x sm:border-slate-800/60 pb-safe">
+    <div className="fixed inset-0 overflow-hidden bg-slate-950 text-slate-100 flex flex-col select-none font-sans antialiased w-full max-w-md mx-auto shadow-2xl sm:border-x sm:border-slate-800/60 pb-safe">
       {appContent}
     </div>
   );

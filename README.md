@@ -35,7 +35,6 @@ An interactive, premium, lifetime financial planning web application. This tool 
   - [Type Check & Production Build](#type-check--production-build)
   - [Preview Production Build](#preview-production-build)
   - [Compile Standalone Go Server](#compile-standalone-go-server)
-  - [🐳 Docker Container Deployment](#-docker-container-deployment)
 - [💻 Recommended Developer Tools](#-recommended-developer-tools)
 - [📄 License & Disclaimer](#-license--disclaimer)
 
@@ -428,16 +427,6 @@ npm run build:go
 
 # Or compile cross-platform binaries into dist-bin/:
 ./build-go.sh --all
-```
-
-### 🐳 Docker Container Deployment
-Build and run the application as a containerized Nginx application:
-```bash
-# Build Docker image
-npm run docker:build
-
-# Run Docker container on port 8080
-npm run docker:run
 ```
 
 ---
