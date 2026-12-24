@@ -56,6 +56,13 @@ describe('Actuals differences shown in the conflict dialog', () => {
     expect(describePlanDifferences(plan(logged(expense(100))), plan(logged(expense(343))))).toEqual([]);
   });
 
+  it('lists nothing for a healthcare figure that only the newer copy marks as calculated', () => {
+    const newer = logged(expense(40, 'Prescription copay'));
+    const older = { 2026: { ...newer[2026], calculatedFields: undefined } };
+    expect(describePlanDifferences(plan(newer), plan(older))).toEqual([]);
+    expect(describePlanDifferences(plan(older), plan(newer))).toEqual([]);
+  });
+
   it('shows the year and both values of a typed figure', () => {
     const tracking = logged(expense(100));
     const typed = { 2026: { ...tracking[2026], magi: 120000 } };

@@ -91,13 +91,16 @@ export function toPlanContent(
 }
 
 /** A plan as compared between copies: totals calculated from the expenses do not count. */
-function comparablePlan(content: PlanContent): PlanContent {
+function comparablePlan(content: PlanContent, other?: PlanContent): PlanContent {
   return {
     ...content,
     inputs: {
       ...content.inputs,
       // Only fingerprinted, so the partial records need not be whole ones
-      actualTracking: stripCalculatedTotals(content.inputs.actualTracking) as unknown as AppStateInputs['actualTracking'],
+      actualTracking: stripCalculatedTotals(
+        content.inputs.actualTracking,
+        other?.inputs.actualTracking
+      ) as unknown as AppStateInputs['actualTracking'],
     },
   };
 }

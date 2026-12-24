@@ -157,6 +157,23 @@ describe('PlanSyncService', () => {
       expect(local().actualTracking[2026].loggedTotalSpending).toBe(50000);
     });
 
+    const listed = { healthcareOOP: 400, calculatedFields: ['loggedTotalSpending', 'healthcareOOP'] };
+    const unlisted = { healthcareOOP: 400 };
+
+    it.each([
+      ['this browser lists its calculated fields and the cloud does not', listed, unlisted],
+      ['the cloud lists its calculated fields and this browser does not', unlisted, listed],
+    ])('raises no conflict when %s', async (_, mine, theirs) => {
+      storeLocal(inputs(50000, mine));
+      signIn(inputs(49000, theirs), 3);
+      expect((await PlanSyncService.syncPlanNow()).action).toBe('up-to-date');
+      expect(local().actualTracking[2026].loggedTotalSpending).toBe(50000);
+
+      // A later change in the cloud is taken without asking, as nothing was edited here
+      signIn({ ...inputs(49000, theirs), portfolio: { yourPreTaxIRA: 600000 } }, 4);
+      expect((await PlanSyncService.syncPlanNow()).action).toBe('downloaded');
+    });
+
     it('still raises one when a figure typed by hand differs', async () => {
       storeLocal(inputs(50000, { magi: 1 }));
       signIn(inputs(49000, { magi: 2 }), 3);

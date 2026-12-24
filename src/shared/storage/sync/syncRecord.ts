@@ -18,8 +18,11 @@ export interface SyncRecord<T> {
   writeLocal: (content: T, remote: RemoteRecord<T>) => void;
   /** Returns the new revision. Throws RevisionConflictError when the cloud has moved on. */
   push: (content: T, baseRevision: number) => Promise<number>;
-  /** The part of the content that decides whether two copies differ. All of it, if not given. */
-  compare?: (content: T) => unknown;
+  /**
+   * The part of the content that decides whether two copies differ. All of it, if not given.
+   * The other copy is passed when two are compared, as it can affect which parts count.
+   */
+  compare?: (content: T, other?: T) => unknown;
 }
 
 export interface SyncConflict<T = unknown> {
@@ -62,7 +65,8 @@ export async function syncRecord<T>(
   remote: RemoteRecord<T> | null,
   isRetry = false
 ): Promise<SyncResult<T>> {
-  const fingerprintOf = (content: T) => fingerprint(record.compare ? record.compare(content) : content);
+  const fingerprintOf = (content: T, other?: T) =>
+    fingerprint(record.compare ? record.compare(content, other) : content);
   let meta = readMeta(record.id);
   const local = record.readLocal(remote);
   const localFingerprint = fingerprintOf(local.content);
@@ -71,11 +75,18 @@ export async function syncRecord<T>(
     meta = { ...meta, fingerprint: localFingerprint };
     writeMeta(record.id, meta);
   }
+  const matches =
+    remote !== null && fingerprintOf(local.content, remote.content) === fingerprintOf(remote.content, local.content);
   const decision = decideSync({
     meta,
     localFingerprint,
     localHasData: local.hasData,
-    remote: remote && { fingerprint: fingerprintOf(remote.content), revision: remote.revision, hasData: remote.hasData },
+    remote: remote && {
+      // Copies that match each other count as the same, even if each alone reads differently
+      fingerprint: matches ? localFingerprint : fingerprintOf(remote.content),
+      revision: remote.revision,
+      hasData: remote.hasData,
+    },
   });
 
   const upload = async (content: T, baseRevision: number): Promise<SyncResult<T>> => {
@@ -104,7 +115,9 @@ export async function syncRecord<T>(
   if (remote.legacy) return upload(record.readLocal(remote).content, remote.revision);
 
   if (decision === 'download' || decision === 'adopt') {
-    writeMeta(record.id, { revision: remote.revision, fingerprint: fingerprintOf(remote.content) });
+    // Adopting leaves the local copy as it is, so it is the one to remember
+    const seen = decision === 'adopt' ? localFingerprint : fingerprintOf(remote.content);
+    writeMeta(record.id, { revision: remote.revision, fingerprint: seen });
   }
   return decision === 'download' ? { action: 'downloaded', updatedBy: remote.updatedBy } : { action: 'none' };
 }

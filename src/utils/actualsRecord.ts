@@ -108,13 +108,21 @@ const isEmpty = (value: unknown) =>
 /**
  * The tracking state as entered by hand, for comparing two copies of a plan. Calculated figures and
  * empty fields are left out, as are years that hold nothing else.
+ *
+ * A field that the other copy lists as calculated is left out too. A copy saved before the fields were
+ * listed would otherwise seem to hold healthcare figures that the newer copy does not.
  */
 export function stripCalculatedTotals(
-  tracking: ActualTrackingState | undefined
+  tracking: ActualTrackingState | undefined,
+  other?: ActualTrackingState
 ): Record<string, Record<string, unknown>> {
   const stripped: Record<string, Record<string, unknown>> = {};
   for (const [year, record] of Object.entries(tracking ?? {})) {
-    const calculated: string[] = calculatedFieldsOf(record);
+    const otherRecord = other?.[Number(year)];
+    const calculated: string[] = [
+      ...calculatedFieldsOf(record),
+      ...(otherRecord ? calculatedFieldsOf(otherRecord) : []),
+    ];
     const typed = Object.entries(record).filter(
       ([field, value]) => field !== 'calculatedFields' && !calculated.includes(field) && !isEmpty(value)
     );

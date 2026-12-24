@@ -54,8 +54,8 @@ function describeActualsDifferences(local: unknown, remote: unknown): Difference
     const { categoryExpenses, ...fields } = record;
     return { ...fields, ...(categoryExpenses as Fields | undefined) };
   };
-  const mine = stripCalculatedTotals(local as ActualTrackingState);
-  const theirs = stripCalculatedTotals(remote as ActualTrackingState);
+  const mine = stripCalculatedTotals(local as ActualTrackingState, remote as ActualTrackingState);
+  const theirs = stripCalculatedTotals(remote as ActualTrackingState, local as ActualTrackingState);
 
   return changedKeys(mine, theirs).flatMap((year) => {
     const a = flattenRecord(mine[year]);

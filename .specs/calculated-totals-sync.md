@@ -5,6 +5,9 @@ Status: IMPLEMENTED, including the conflict dialog change. Not yet deployed.
 Totals are cleared only when the cloud confirms a year has no expenses. On localhost, or offline,
 they are left as they are.
 
+When two copies are compared, a field that either one lists as calculated is skipped in both. Without
+this, a copy saved before the list existed seemed to differ in its healthcare figures.
+
 ## Problem
 
 Each year's record in `inputs.actualTracking` holds totals calculated from the logged expenses:
