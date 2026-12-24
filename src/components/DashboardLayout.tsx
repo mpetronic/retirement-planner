@@ -13,6 +13,7 @@ import {
   Fingerprint,
 } from 'lucide-react';
 import { SidebarNavigation, ActiveViewType } from './SidebarNavigation';
+import { SyncIndicator, SYNC_INDICATOR_STYLES } from './syncIndicator';
 
 interface DashboardLayoutProps {
   ledger: SimulationResultRow[];
@@ -35,7 +36,8 @@ interface DashboardLayoutProps {
   onOpenCloudModal?: () => void;
   isAuthenticated?: boolean;
   currentUserEmail?: string;
-  isSyncing?: boolean;
+  syncIndicator?: SyncIndicator;
+  syncError?: string | null;
   isDemoMode?: boolean;
   onExitDemo?: () => void;
   appMode?: 'demo' | 'localhost' | 'production';
@@ -80,7 +82,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   onOpenCloudModal,
   isAuthenticated = false,
   currentUserEmail,
-  isSyncing = false,
+  syncIndicator = 'saved',
+  syncError,
   isDemoMode = false,
   onExitDemo,
   appMode = 'production',
@@ -200,7 +203,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         onOpenCloudModal={onOpenCloudModal}
         isAuthenticated={isAuthenticated}
         currentUserEmail={currentUserEmail}
-        isSyncing={isSyncing}
+        syncIndicator={syncIndicator}
         isDemoMode={isDemoMode}
         appMode={appMode}
       />
@@ -273,7 +276,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                     : appMode === 'localhost'
                     ? 'Cloud Sync & Sign In are disabled in Localhost Dev mode (operating strictly off local storage).'
                     : isAuthenticated
-                    ? `Household Cloud Synced: ${currentUserEmail || 'Active'}. Click to manage passkeys / sync.`
+                    ? `${SYNC_INDICATOR_STYLES[syncIndicator].label}${syncError ? `: ${syncError}` : ''} (${currentUserEmail || 'Active'}). Click to ${syncIndicator === 'conflict' ? 'review the two versions' : 'manage passkeys / sync'}.`
                     : 'Sign into Household Cloud with Passkey or Password'
                 }
               >
@@ -282,9 +285,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                     isDemoMode || appMode === 'localhost'
                       ? 'text-slate-500'
                       : isAuthenticated
-                      ? isSyncing
-                        ? 'text-emerald-300 animate-pulse'
-                        : 'text-emerald-400'
+                      ? SYNC_INDICATOR_STYLES[syncIndicator].icon
                       : 'text-white'
                   }`}
                 />
@@ -299,6 +300,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                         {currentUserEmail ? currentUserEmail.split('@')[0] : 'Cloud Synced'}
                       </span>
                       <span className="sm:hidden">Cloud</span>
+                      <span className={`text-[9px] uppercase px-1.5 py-0.5 rounded border ${SYNC_INDICATOR_STYLES[syncIndicator].badge}`}>
+                        {SYNC_INDICATOR_STYLES[syncIndicator].label}
+                      </span>
                     </span>
                   ) : (
                     <span className="flex items-center gap-1.5">
@@ -310,11 +314,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 {!isDemoMode && appMode !== 'localhost' && (
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      isAuthenticated
-                        ? isSyncing
-                          ? 'bg-emerald-300 animate-ping'
-                          : 'bg-emerald-400'
-                        : 'bg-white animate-pulse'
+                      isAuthenticated ? SYNC_INDICATOR_STYLES[syncIndicator].dot : 'bg-white animate-pulse'
                     }`}
                   />
                 )}

@@ -36,6 +36,7 @@ import {
 } from '../engine/taxWorksheetLedger';
 import { saveFileWithLocationPrompt } from '../utils/exportHelpers';
 import { CATEGORY_GROUPS } from '../constants/taxWorksheetCategories';
+import { useTaxWorksheets } from '../hooks/useTaxWorksheets';
 import { HoverPopup } from './HoverPopup';
 import { NumericInput } from './NumericInput';
 
@@ -109,13 +110,21 @@ interface TaxRowEditorProps {
   row: TaxWorksheetRow;
   onCommit: (row: TaxWorksheetRow) => void;
   onRemove: () => void;
+  /** Focus entered or left the row, so results can wait until the row is finished. */
+  onFocusChange: (focused: boolean) => void;
 }
 
+/** How long typing must pause before a row is saved without waiting for focus to leave it. */
+const ROW_SAVE_PAUSE_MS = 1500;
+
+const rowsDiffer = (a: TaxWorksheetRow, b: TaxWorksheetRow) =>
+  a.name !== b.name || a.actual !== b.actual || a.expected !== b.expected || (a.note ?? '') !== (b.note ?? '');
+
 /**
- * One source row. Edits are held here while focus moves between the row's fields, and saved once
- * focus leaves the row, so results are not recalculated partway through entering it.
+ * One source row. Edits are saved when focus leaves the row, after a pause in typing, and when the
+ * page is hidden or closed. Results are not recalculated until focus leaves the row.
  */
-const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommit, onRemove }) => {
+const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommit, onRemove, onFocusChange }) => {
   const [draft, setDraft] = useState<TaxWorksheetRow>(row);
   const [noteOpen, setNoteOpen] = useState(false);
   const note = draft.note ?? '';
@@ -123,27 +132,52 @@ const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommi
   // A number field reports its value during the same blur that leaves the row, before state updates
   const draftRef = useRef<TaxWorksheetRow>(row);
 
+  // Reset only when the saved content changes: a reload that changes nothing must not undo typing
+  const savedRow = JSON.stringify(row);
   useEffect(() => {
-    draftRef.current = row;
-    setDraft(row);
-  }, [row]);
+    const next = JSON.parse(savedRow) as TaxWorksheetRow;
+    draftRef.current = next;
+    setDraft(next);
+  }, [savedRow]);
+
+  const saveDraftRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    saveDraftRef.current = () => {
+      if (rowsDiffer(draftRef.current, row)) onCommit(draftRef.current);
+    };
+  });
+
+  useEffect(() => {
+    const timer = setTimeout(() => saveDraftRef.current(), ROW_SAVE_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [draft]);
+
+  useEffect(() => {
+    const saveIfHidden = () => {
+      if (document.visibilityState === 'hidden') saveDraftRef.current();
+    };
+    const saveOnExit = () => saveDraftRef.current();
+    document.addEventListener('visibilitychange', saveIfHidden);
+    window.addEventListener('pagehide', saveOnExit);
+    return () => {
+      document.removeEventListener('visibilitychange', saveIfHidden);
+      window.removeEventListener('pagehide', saveOnExit);
+    };
+  }, []);
 
   const edit = (patch: Partial<TaxWorksheetRow>) => {
     draftRef.current = { ...draftRef.current, ...patch };
     setDraft(draftRef.current);
   };
 
+  const handleFocus = (e: React.FocusEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) onFocusChange(true);
+  };
+
   const handleBlur = (e: React.FocusEvent<HTMLDivElement>) => {
     if (e.currentTarget.contains(e.relatedTarget)) return;
-    const next = draftRef.current;
-    if (
-      next.name !== row.name ||
-      next.actual !== row.actual ||
-      next.expected !== row.expected ||
-      (next.note ?? '') !== (row.note ?? '')
-    ) {
-      onCommit(next);
-    }
+    saveDraftRef.current();
+    onFocusChange(false);
   };
 
   const handleRemove = () => {
@@ -157,7 +191,7 @@ const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommi
   };
 
   return (
-    <div className="space-y-2" onBlur={handleBlur}>
+    <div className="space-y-2" onFocus={handleFocus} onBlur={handleBlur}>
     <div className={ROW_GRID_CLASS}>
       <input
         type="text"
@@ -176,6 +210,7 @@ const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommi
         aria-label={`${categoryLabel} actual to date`}
         value={draft.actual}
         onChange={(v) => edit({ actual: v })}
+        onLiveChange={(v) => edit({ actual: v })}
       />
       <NumericInput
         prefix="$"
@@ -183,6 +218,7 @@ const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommi
         aria-label={`${categoryLabel} expected rest of year`}
         value={draft.expected}
         onChange={(v) => edit({ expected: v })}
+        onLiveChange={(v) => edit({ expected: v })}
       />
       <button
         type="button"
@@ -223,23 +259,42 @@ const TaxRowEditor: React.FC<TaxRowEditorProps> = ({ categoryLabel, row, onCommi
 interface TaxWorksheetWorkspaceProps {
   inputs: AppStateInputs;
   onInputsChange: (updater: (prev: AppStateInputs) => AppStateInputs) => void;
+  isDemoMode?: boolean;
 }
 
-export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({ inputs, onInputsChange }) => {
+export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({
+  inputs,
+  onInputsChange,
+  isDemoMode = false,
+}) => {
   const currentYear = new Date().getFullYear();
   const [taxYear, setTaxYear] = useState<number>(currentYear);
   const [isExporting, setIsExporting] = useState(false);
+  const [taxWorksheets, changeWorksheet] = useTaxWorksheets(isDemoMode, inputs, onInputsChange);
+  /** The row being edited, as it was when focus entered it. */
+  const [heldRow, setHeldRow] = useState<TaxWorksheetRow | null>(null);
 
   const yearOptions = Array.from(
-    new Set([currentYear - 1, currentYear, ...Object.keys(inputs.taxWorksheets ?? {}).map(Number)])
+    new Set([currentYear - 1, currentYear, ...Object.keys(taxWorksheets).map(Number)])
   ).sort((a, b) => b - a);
 
   const worksheet = useMemo(
-    () => inputs.taxWorksheets?.[taxYear] ?? createTaxWorksheet(taxYear),
-    [inputs.taxWorksheets, taxYear]
+    () => taxWorksheets[taxYear] ?? createTaxWorksheet(taxYear),
+    [taxWorksheets, taxYear]
   );
+  // Totals and results use the edited row's earlier values until focus leaves it
+  const calculatedWorksheet = useMemo(() => {
+    if (!heldRow) return worksheet;
+    const rows = Object.fromEntries(
+      Object.entries(worksheet.rows).map(([id, list]) => [
+        id,
+        (list ?? []).map((r) => (r.id === heldRow.id ? heldRow : r)),
+      ])
+    );
+    return { ...worksheet, rows };
+  }, [worksheet, heldRow]);
   // Recalculate only when something that affects the results changes, not when a source is renamed
-  const calculationKey = JSON.stringify(toCalculationWorksheet(worksheet));
+  const calculationKey = JSON.stringify(toCalculationWorksheet(calculatedWorksheet));
   const { isSingleFiler, you, wife, jurisdiction: planJurisdiction } = inputs;
   const evaluation = useMemo(
     () =>
@@ -250,16 +305,10 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({ in
     [calculationKey, isSingleFiler, you, wife, planJurisdiction]
   );
   const { context, baseline, options, selected } = evaluation;
-  const totals = sumTaxWorksheet(worksheet);
+  const totals = sumTaxWorksheet(calculatedWorksheet);
 
   const updateWorksheet = (change: (current: TaxWorksheet) => TaxWorksheet) => {
-    onInputsChange((prev) => ({
-      ...prev,
-      taxWorksheets: {
-        ...prev.taxWorksheets,
-        [taxYear]: change(prev.taxWorksheets?.[taxYear] ?? createTaxWorksheet(taxYear)),
-      },
-    }));
+    changeWorksheet(taxYear, change);
   };
 
   const updateRows = (id: TaxWorksheetCategoryId, change: (rows: TaxWorksheetRow[]) => TaxWorksheetRow[]) => {
@@ -298,7 +347,7 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({ in
     try {
       const today = new Date();
       const generatedOn = today.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-      const ledger = buildTaxLedger(worksheet, evaluation, generatedOn);
+      const ledger = buildTaxLedger(calculatedWorksheet, evaluation, generatedOn);
       // Loaded on demand so the PDF code is only fetched when someone asks for a ledger
       const { generateTaxWorksheetPdfBlob } = await import('../utils/taxWorksheetPdf');
       const blob = await generateTaxWorksheetPdfBlob(ledger);
@@ -390,7 +439,10 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({ in
           <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Tax year</span>
           <select
             value={taxYear}
-            onChange={(e) => setTaxYear(Number(e.target.value))}
+            onChange={(e) => {
+              setHeldRow(null);
+              setTaxYear(Number(e.target.value));
+            }}
             className="h-8 bg-slate-900 border border-slate-800 rounded-lg px-2 text-xs text-slate-100 font-mono"
           >
             {yearOptions.map((y) => (
@@ -410,8 +462,8 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({ in
           />
         </label>
         <p className="text-[11px] text-slate-400 flex-1 min-w-[16rem]">
-          Enter what has actually happened this year, plus what you still expect before December 31. This
-          worksheet is saved with your plan and does not change your long-term projection.
+          Enter what has actually happened this year, plus what you still expect before December 31. Each
+          year's worksheet is kept as its own record and does not change your long-term projection.
         </p>
         <button
           type="button"
@@ -473,7 +525,11 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({ in
                             categoryLabel={category.label}
                             row={row}
                             onCommit={(next) => saveRow(category.id, next)}
-                            onRemove={() => updateRows(category.id, (r) => r.filter((x) => x.id !== row.id))}
+                            onRemove={() => {
+                              setHeldRow(null);
+                              updateRows(category.id, (r) => r.filter((x) => x.id !== row.id));
+                            }}
+                            onFocusChange={(focused) => setHeldRow(focused ? row : null)}
                           />
                         ))}
                       </div>

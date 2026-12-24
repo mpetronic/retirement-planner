@@ -4,6 +4,8 @@ import { parseNumberText } from '../utils/formatters';
 export interface NumericInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> {
   value: number | null | undefined;
   onChange: (value: number | null) => void;
+  /** Also reports each keystroke, for callers that must not wait for the field to lose focus. */
+  onLiveChange?: (value: number | null) => void;
   prefix?: string;
   suffix?: string;
   min?: number;
@@ -42,6 +44,7 @@ const formatValue = (
 export const NumericInput: React.FC<NumericInputProps> = ({
   value,
   onChange,
+  onLiveChange,
   prefix,
   suffix,
   min,
@@ -107,6 +110,11 @@ export const NumericInput: React.FC<NumericInputProps> = ({
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setLocalStr(e.target.value);
+    if (onLiveChange) {
+      const parsed = parseNumberText(e.target.value);
+      // Half-typed text such as "-" is not a value yet
+      if (parsed !== null || e.target.value.trim() === '') onLiveChange(parsed);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {

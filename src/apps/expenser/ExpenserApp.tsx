@@ -664,6 +664,9 @@ export const ExpenserApp: React.FC = () => {
 
       // 1. Sync remote plan from AWS DynamoDB to localStorage
       const result = await PlanSyncService.syncPlanNow();
+      if (result.action === 'conflict') {
+        await PlanSyncService.settlePlanConflictForExpenser();
+      }
 
       // 2. Refresh categories and flush pending items
       let isComplete = true;
@@ -1003,15 +1006,7 @@ export const ExpenserApp: React.FC = () => {
 
     // Mark the local plan as newer than the cloud copy and upload it, so the next plan sync
     // does not overwrite the new item and the desktop Planner receives it.
-    try {
-      const rawInputs = window.localStorage.getItem('retirement_planner_inputs');
-      if (rawInputs) {
-        const rawSavedPlans = window.localStorage.getItem('retirement_planner_saved_plans');
-        PlanSyncService.scheduleAutoSave(JSON.parse(rawInputs), rawSavedPlans ? JSON.parse(rawSavedPlans) : []);
-      }
-    } catch (err) {
-      console.warn('Failed to schedule plan upload after creating expense name:', err);
-    }
+    PlanSyncService.scheduleAutoSave();
 
     // 2. Persist to Expenser Storage Adapter
     const created = await adapter.saveCategory({

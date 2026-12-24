@@ -79,7 +79,12 @@ export const CloudAuthModal: React.FC<CloudAuthModalProps> = ({ isOpen, onClose,
     setErrorMsg('');
     try {
       // 1. Sync Household Retirement Plan
-      await PlanSyncService.syncPlanNow();
+      const { action } = await PlanSyncService.syncPlanNow();
+      if (action === 'conflict') {
+        // The conflict dialog takes over; do not report success
+        onClose();
+        return;
+      }
 
       // 2. Sync Expenses & Categories
       const adapter = getStorageAdapter();

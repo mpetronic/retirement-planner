@@ -26,6 +26,8 @@ import {
   saveFileWithLocationPrompt,
   SaveFileResult
 } from '../utils/exportHelpers';
+import { PlanSyncService } from '../shared/storage/PlanSyncService';
+import { readTaxWorksheets } from '../shared/storage/taxWorksheets/store';
 
 interface ExportPlanDialogProps {
   isOpen: boolean;
@@ -96,7 +98,11 @@ export const ExportPlanDialog: React.FC<ExportPlanDialogProps> = ({
       let blob: Blob;
 
       if (selectedFormat === 'json') {
-        blob = generateJsonBlob(inputs, savedPlans);
+        // Worksheets are stored apart from the plan; an exported file still carries them
+        blob = generateJsonBlob(
+          PlanSyncService.isDemo() ? inputs : { ...inputs, taxWorksheets: readTaxWorksheets() },
+          savedPlans
+        );
       } else if (selectedFormat === 'pdf') {
         blob = await generatePdfBlob(inputs);
       } else {

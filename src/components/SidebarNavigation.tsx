@@ -30,6 +30,7 @@ import {
   Receipt,
 } from 'lucide-react';
 import { getVersionInfo } from '../utils/version';
+import { SyncIndicator, SYNC_INDICATOR_STYLES } from './syncIndicator';
 
 export type ActiveViewType =
   | 'overview'
@@ -203,7 +204,7 @@ interface SidebarNavigationProps {
   onOpenCloudModal?: () => void;
   isAuthenticated?: boolean;
   currentUserEmail?: string;
-  isSyncing?: boolean;
+  syncIndicator?: SyncIndicator;
   isDemoMode?: boolean;
   appMode?: 'demo' | 'localhost' | 'production';
 }
@@ -219,7 +220,7 @@ export const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
   onOpenCloudModal,
   isAuthenticated = false,
   currentUserEmail,
-  isSyncing = false,
+  syncIndicator = 'saved',
   isDemoMode = false,
   appMode = 'production',
 }) => {
@@ -571,9 +572,7 @@ export const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
                 isDemoMode || appMode === 'localhost'
                   ? 'text-slate-600'
                   : isAuthenticated
-                  ? isSyncing
-                    ? 'text-emerald-300 animate-pulse'
-                    : 'text-emerald-400'
+                  ? SYNC_INDICATOR_STYLES[syncIndicator].icon
                   : 'text-amber-400'
               }`}
             />
@@ -597,7 +596,7 @@ export const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
                       : appMode === 'localhost'
                       ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
                       : isAuthenticated
-                      ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                      ? SYNC_INDICATOR_STYLES[syncIndicator].badge
                       : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
                   }`}
                 >
@@ -606,9 +605,7 @@ export const SidebarNavigation: React.FC<SidebarNavigationProps> = ({
                     : appMode === 'localhost'
                     ? 'DEV'
                     : isAuthenticated
-                    ? isSyncing
-                      ? 'SYNC'
-                      : 'LIVE'
+                    ? SYNC_INDICATOR_STYLES[syncIndicator].label
                     : 'OFFLINE'}
                 </span>
               </span>

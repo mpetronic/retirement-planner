@@ -45,7 +45,9 @@ import { CloudAuthModal } from './components/CloudAuthModal';
 import { LandingPage } from './components/LandingPage';
 import { NotFoundPage } from './components/NotFoundPage';
 import { AuthService } from './shared/auth/AuthService';
-import { getStorageAdapter, PlanSyncService } from './shared/storage';
+import { getStorageAdapter, PlanSyncService, type PlanSyncStatus } from './shared/storage';
+import { SyncConflictDialog } from './components/SyncConflictDialog';
+import type { SyncIndicator } from './components/syncIndicator';
 import { syncPlannerCatalogToCloudStorage, syncCustomCategoriesToPlanner } from './shared/utils/plannerCategories';
 import { resolveActiveJurisdiction, needsSubJurisdiction } from './engine/stateTaxRegistry';
 import { SAMPLE_DEMO_PLAN } from './shared/utils/sampleDemoPlan';
@@ -346,7 +348,24 @@ function App() {
     }
   });
   const [currentUserEmail, setCurrentUserEmail] = useState<string>(() => AuthService.getSession()?.email || '');
-  const [isPlanSyncing, setIsPlanSyncing] = useState<boolean>(false);
+  const [syncStatus, setSyncStatus] = useState<PlanSyncStatus>(() => PlanSyncService.getStatus());
+  /** Conflicts put off with "Decide later", until the cloud button is clicked. */
+  const [deferredConflicts, setDeferredConflicts] = useState<string[]>([]);
+  const openConflicts = syncStatus.conflicts.filter((c) => !deferredConflicts.includes(c.id));
+  const syncIndicator: SyncIndicator = syncStatus.conflicts.length
+    ? 'conflict'
+    : syncStatus.isSyncing
+    ? 'saving'
+    : syncStatus.error || syncStatus.hasUnsaved
+    ? 'unsaved'
+    : 'saved';
+  const handleOpenCloud = () => {
+    if (deferredConflicts.length > 0 && syncStatus.conflicts.length > 0) {
+      setDeferredConflicts([]);
+    } else {
+      setShowCloudModal(true);
+    }
+  };
   const [documentationSectionId, setDocumentationSectionId] = useState<string>('overview');
 
   const handleEnterDemo = () => {
@@ -428,9 +447,8 @@ function App() {
       }
     });
 
-    const unsubSync = PlanSyncService.subscribe((status) => {
-      setIsPlanSyncing(status.isSyncing);
-    });
+    const unsubSync = PlanSyncService.subscribe(setSyncStatus);
+    const stopAutoRefresh = PlanSyncService.startAutoRefresh();
 
     if (AuthService.isAuthenticated() && !isLocalhostEnvironment() && !isDemoMode) {
       PlanSyncService.syncPlanNow().catch((err) => {
@@ -441,6 +459,7 @@ function App() {
     return () => {
       unsubAuth();
       unsubSync();
+      stopAutoRefresh();
     };
   }, [isDemoMode]);
 
@@ -452,7 +471,7 @@ function App() {
       return;
     }
     if (!isDemoMode && !isLocalhostEnvironment() && isAuthenticated && inputs.isConfigured) {
-      PlanSyncService.scheduleAutoSave(inputs, savedPlans);
+      PlanSyncService.scheduleAutoSave();
     }
   }, [inputs, savedPlans, isAuthenticated, isDemoMode]);
 
@@ -1026,10 +1045,11 @@ function App() {
         isSimulating={isSimulating}
         onOpenDocumentation={handleOpenDocumentation}
         onOpenAbout={() => setShowAboutDialog(true)}
-        onOpenCloudModal={() => setShowCloudModal(true)}
+        onOpenCloudModal={handleOpenCloud}
         isAuthenticated={isAuthenticated}
         currentUserEmail={currentUserEmail}
-        isSyncing={isPlanSyncing}
+        syncIndicator={syncIndicator}
+        syncError={syncStatus.error}
         isDemoMode={isDemoMode}
         onExitDemo={handleExitDemo}
         appMode={currentAppMode}
@@ -1082,6 +1102,7 @@ function App() {
           <TaxWorksheetWorkspace
             inputs={activeInputs}
             onInputsChange={handleInputsChange}
+            isDemoMode={isDemoMode}
           />
         )}
 
@@ -1197,6 +1218,19 @@ function App() {
             setShowAboutDialog(false);
             handleOpenDocumentation('overview');
           }}
+        />
+      )}
+
+      {!isDemoMode && openConflicts.length > 0 && (
+        <SyncConflictDialog
+          conflict={openConflicts[0]}
+          remaining={openConflicts.length}
+          onResolve={(id, choice) => {
+            PlanSyncService.resolveConflict(id, choice).catch((err) => {
+              console.warn('Failed to resolve sync conflict:', err);
+            });
+          }}
+          onLater={() => setDeferredConflicts(syncStatus.conflicts.map((c) => c.id))}
         />
       )}
 

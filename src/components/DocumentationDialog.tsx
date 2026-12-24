@@ -380,7 +380,8 @@ export const DocumentationDialog: React.FC<DocumentationDialogProps> = ({
           </p>
           <p>
             The result is a planning estimate. It leaves out AMT, tax credits and underpayment penalties.
-            Entries are saved with your plan by tax year and never change your long-term projection.
+            Each tax year is saved as its own record, so resetting, loading or importing a plan does not remove it.
+            Entries never change your long-term projection.
           </p>
         </div>
       ),

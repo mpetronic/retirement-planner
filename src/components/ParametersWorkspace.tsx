@@ -54,6 +54,8 @@ import { PersonHealthcareInlineCard } from './PersonHealthcareInlineCard';
 import { CharityControlPanel } from './CharityControlPanel';
 import { ExportPlanDialog } from './ExportPlanDialog';
 import { ExportFormatType } from '../utils/exportHelpers';
+import { PlanSyncService } from '../shared/storage/PlanSyncService';
+import { addMissingTaxWorksheets } from '../shared/storage/taxWorksheets/store';
 import { ActiveViewType } from './SidebarNavigation';
 
 interface SSReductionRowProps {
@@ -308,6 +310,12 @@ export const ParametersWorkspace: React.FC<ParametersWorkspaceProps> = ({
             ...parsed,
             isConfigured: true,
           };
+          // A file only adds worksheet years that are not held; it never replaces one
+          if (!PlanSyncService.isDemo()) {
+            addMissingTaxWorksheets(parsed.taxWorksheets);
+            delete cleaned.taxWorksheets;
+            PlanSyncService.scheduleAutoSave();
+          }
           if (Array.isArray(parsed.savedPlans) && onSavePlans) {
             onSavePlans(parsed.savedPlans);
           }
