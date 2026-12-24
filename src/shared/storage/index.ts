@@ -3,6 +3,7 @@ import { AwsCloudStorageAdapter } from './AwsCloudStorageAdapter';
 import { IndexedDbStorageAdapter } from './IndexedDbStorageAdapter';
 import { InMemoryStorageAdapter } from './InMemoryStorageAdapter';
 import { isLocalhostEnvironment } from '../utils/appMode';
+import type { YearExpenses } from '../../utils/actualsRecord';
 
 let defaultAdapter: StorageAdapter | null = null;
 
@@ -23,6 +24,13 @@ export function getStorageAdapter(): StorageAdapter {
 
 export function setStorageAdapter(adapter: StorageAdapter): void {
   defaultAdapter = adapter;
+}
+
+/** A year of expenses for calculating totals. Only the cloud can confirm that the list is complete. */
+export async function loadYearExpenses(year: number): Promise<YearExpenses> {
+  const adapter = getStorageAdapter();
+  if (adapter instanceof AwsCloudStorageAdapter) return adapter.getExpensesWithStatus(year);
+  return { expenses: await adapter.getExpenses(year), confirmed: false };
 }
 
 export type ExpenseExportSource = 'cloud' | 'local';

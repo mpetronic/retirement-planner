@@ -45,7 +45,7 @@ import { CloudAuthModal } from './components/CloudAuthModal';
 import { LandingPage } from './components/LandingPage';
 import { NotFoundPage } from './components/NotFoundPage';
 import { AuthService } from './shared/auth/AuthService';
-import { getStorageAdapter, PlanSyncService, type PlanSyncStatus } from './shared/storage';
+import { getStorageAdapter, loadYearExpenses, PlanSyncService, type PlanSyncStatus } from './shared/storage';
 import { SyncConflictDialog } from './components/SyncConflictDialog';
 import type { SyncIndicator } from './components/syncIndicator';
 import { syncPlannerCatalogToCloudStorage, syncCustomCategoriesToPlanner } from './shared/utils/plannerCategories';
@@ -448,7 +448,7 @@ function App() {
     });
 
     const unsubSync = PlanSyncService.subscribe(setSyncStatus);
-    const stopAutoRefresh = PlanSyncService.startAutoRefresh();
+    const stopAutoRefresh = PlanSyncService.startAutoRefresh(loadYearExpenses);
 
     if (AuthService.isAuthenticated() && !isLocalhostEnvironment() && !isDemoMode) {
       PlanSyncService.syncPlanNow().catch((err) => {

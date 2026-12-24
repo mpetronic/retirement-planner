@@ -21,6 +21,7 @@ import {
 } from './taxWorksheets/store';
 import { fetchRemoteTaxWorksheets, saveRemoteTaxWorksheet } from './taxWorksheets/cloud';
 import { describePlanDifferences } from './sync/describeDifferences';
+import { refreshYearTotals, stripCalculatedTotals, YearExpenses } from '../../utils/actualsRecord';
 
 export const PLAN_RECORD_ID = 'plan';
 const WORKSHEET_RECORD_PREFIX = 'worksheet:';
@@ -34,6 +35,8 @@ const PLANNER_USED_KEY = 'retirement_planner_planner_used';
 const AUTO_SAVE_DELAY_MS = 2000;
 /** Returning to a tab fires several events at once; they share one refresh. */
 const REFRESH_MIN_INTERVAL_MS = 5000;
+/** Totals need the year's expenses from the cloud, so ordinary saves do not recalculate them each time. */
+const TOTALS_MIN_INTERVAL_MS = 60000;
 /** Browsers refuse larger bodies on requests that outlive the page. */
 const KEEPALIVE_MAX_CHARS = 60000;
 
@@ -87,6 +90,24 @@ export function toPlanContent(
   };
 }
 
+/** A plan as compared between copies: totals calculated from the expenses do not count. */
+function comparablePlan(content: PlanContent): PlanContent {
+  return {
+    ...content,
+    inputs: {
+      ...content.inputs,
+      // Only fingerprinted, so the partial records need not be whole ones
+      actualTracking: stripCalculatedTotals(content.inputs.actualTracking) as unknown as AppStateInputs['actualTracking'],
+    },
+  };
+}
+
+const planFingerprint = (content: PlanContent) => fingerprint(comparablePlan(content));
+
+/** Also accepts the fingerprint of the whole plan, which was stored before totals were left out. */
+const isSyncedPlan = (stored: string | null, content: PlanContent) =>
+  stored === planFingerprint(content) || stored === fingerprint(content);
+
 function readJson<T>(key: string): T | null {
   const raw = window.localStorage.getItem(key);
   return raw ? (JSON.parse(raw) as T) : null;
@@ -113,6 +134,9 @@ class PlanSyncServiceSingleton {
   /** Worksheets still found only inside the cloud plan, which a plan save must not drop. */
   private unmigratedWorksheets: TaxWorksheetsByYear | undefined;
   private isDemoMode: boolean = false;
+  /** Set by the Planner, which shows the totals calculated from the expenses. */
+  private loadYearExpenses: ((year: number) => Promise<YearExpenses>) | null = null;
+  private lastTotalsAt = 0;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -338,7 +362,7 @@ class PlanSyncServiceSingleton {
       readLocal: (remote) => {
         const content = readLocalPlan();
         const meta = readMeta(PLAN_RECORD_ID);
-        const hasUnsavedEdits = meta.revision !== null && meta.fingerprint !== fingerprint(content);
+        const hasUnsavedEdits = meta.revision !== null && !isSyncedPlan(meta.fingerprint, content);
         return {
           content,
           hasData:
@@ -348,7 +372,36 @@ class PlanSyncServiceSingleton {
       },
       writeLocal: (content, remote) => this.applyRemotePlan(content, remote),
       push: (content, baseRevision) => this.putPlan(headers, content, baseRevision),
+      compare: comparablePlan,
     };
+  }
+
+  /** Recalculate the totals of every recorded year, and of this year, from the logged expenses. */
+  private async refreshCalculatedTotals(): Promise<void> {
+    const load = this.loadYearExpenses;
+    const stored = readJson<AppStateInputs>(INPUTS_KEY);
+    if (!load || !stored?.isConfigured) return;
+    this.lastTotalsAt = Date.now();
+
+    const years = new Set([...Object.keys(stored.actualTracking ?? {}).map(Number), new Date().getFullYear()]);
+    const loaded: [number, YearExpenses][] = [];
+    for (const year of years) {
+      loaded.push([year, await load(year)]);
+    }
+
+    // Read again: the plan may have been edited while the expenses were loading
+    const inputs = readJson<AppStateInputs>(INPUTS_KEY);
+    if (!inputs || this.isDemoMode) return;
+    const before = inputs.actualTracking ?? {};
+    const actualTracking = loaded.reduce(
+      // Unconfirmed expenses may be a partial local copy, which would lower good totals
+      (tracking, [year, result]) => (result.confirmed ? refreshYearTotals(tracking, year, result) : tracking),
+      before
+    );
+    if (actualTracking === before) return;
+    const next = { ...inputs, actualTracking };
+    window.localStorage.setItem(INPUTS_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('retirement_planner_inputs_updated', { detail: next }));
   }
 
   private worksheetRecord(headers: HeadersInit, taxYear: number): SyncRecord<TaxWorksheet | null> {
@@ -433,6 +486,11 @@ class PlanSyncServiceSingleton {
     results.push(planResult);
 
     const downloaded = results.find(r => r.action === 'downloaded');
+    // Not while a choice is pending, so the plan being chosen from stays as it was shown
+    const totalsDue = planResult.action === 'downloaded' || Date.now() - this.lastTotalsAt >= TOTALS_MIN_INTERVAL_MS;
+    if (!planResult.conflict && totalsDue) {
+      await this.refreshCalculatedTotals().catch((err) => console.warn('Failed to recalculate actuals totals:', err));
+    }
     if (results.some(r => r.action === 'conflict')) return { action: 'conflict' };
     if (downloaded) return { action: 'downloaded', updatedBy: downloaded.updatedBy };
     if (results.some(r => r.action === 'uploaded')) return { action: 'uploaded' };
@@ -463,7 +521,11 @@ class PlanSyncServiceSingleton {
         }
       }
       // Treat the cloud copy as seen: keeping this browser's version then becomes an ordinary upload
-      writeMeta(id, { revision: conflict.remote.revision, fingerprint: fingerprint(conflict.remote.content) });
+      const seen =
+        id === PLAN_RECORD_ID
+          ? planFingerprint(conflict.remote.content as PlanContent)
+          : fingerprint(conflict.remote.content);
+      writeMeta(id, { revision: conflict.remote.revision, fingerprint: seen });
       this.conflicts.delete(id);
       return this.runSync();
     });
@@ -490,7 +552,7 @@ class PlanSyncServiceSingleton {
     if (typeof window === 'undefined' || !this.isCloudEnabled()) return false;
     try {
       const plan = readLocalPlan();
-      if (plan.inputs.isConfigured && readMeta(PLAN_RECORD_ID).fingerprint !== fingerprint(plan)) return true;
+      if (plan.inputs.isConfigured && !isSyncedPlan(readMeta(PLAN_RECORD_ID).fingerprint, plan)) return true;
       return Object.values(readTaxWorksheets()).some(
         (w) => readMeta(`${WORKSHEET_RECORD_PREFIX}${w.taxYear}`).fingerprint !== fingerprint(w)
       );
@@ -534,9 +596,8 @@ class PlanSyncServiceSingleton {
     if (!token) return;
     const headers = { 'Content-Type': 'application/json', Authorization: token };
 
-    const send = (id: string, content: unknown, push: (baseRevision: number) => Promise<number>) => {
+    const send = (id: string, sent: string, push: (baseRevision: number) => Promise<number>) => {
       const meta = readMeta(id);
-      const sent = fingerprint(content);
       const base = meta.revision;
       // A record never synced from this browser is left to a full sync, which compares first
       if (base === null || this.conflicts.has(id)) return;
@@ -552,18 +613,20 @@ class PlanSyncServiceSingleton {
     };
 
     for (const worksheet of Object.values(readTaxWorksheets())) {
-      send(`${WORKSHEET_RECORD_PREFIX}${worksheet.taxYear}`, worksheet, (base) =>
+      send(`${WORKSHEET_RECORD_PREFIX}${worksheet.taxYear}`, fingerprint(worksheet), (base) =>
         saveRemoteTaxWorksheet(this.getApiEndpoint(), headers, worksheet, base, true)
       );
     }
 
     const plan = readLocalPlan();
     if (!plan.inputs.isConfigured || this.planRequestBody(plan, 0).length > KEEPALIVE_MAX_CHARS) return;
-    send(PLAN_RECORD_ID, plan, (base) => this.putPlan(headers, plan, base, true));
+    if (isSyncedPlan(readMeta(PLAN_RECORD_ID).fingerprint, plan)) return;
+    send(PLAN_RECORD_ID, planFingerprint(plan), (base) => this.putPlan(headers, plan, base, true));
   }
 
   /** Re-check the cloud when the page is shown or comes back online, and save when it is hidden. */
-  public startAutoRefresh(): () => void {
+  public startAutoRefresh(loadYearExpenses?: (year: number) => Promise<YearExpenses>): () => void {
+    this.loadYearExpenses = loadYearExpenses ?? null;
     window.localStorage.setItem(PLANNER_USED_KEY, 'true');
     // At startup, before a reset, plan load or import can replace a plan that still holds worksheets
     migrateLegacyTaxWorksheets();
@@ -584,6 +647,7 @@ class PlanSyncServiceSingleton {
     window.addEventListener('online', refresh);
     window.addEventListener('pagehide', handleExit);
     return () => {
+      this.loadYearExpenses = null;
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('online', refresh);

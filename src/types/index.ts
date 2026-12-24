@@ -420,7 +420,19 @@ export interface YearActualsRecord {
   endWifeTaxableBrokerage?: number | null;
   endWifeTaxableBasis?: number | null;
   endWifeCash?: number | null;
+
+  /** Fields filled from the logged expenses. Plan sync does not compare them. */
+  calculatedFields?: CalculatedActualsField[];
 }
+
+/** The fields of a year record that can be calculated from logged expenses. */
+export type CalculatedActualsField =
+  | 'loggedTotalSpending'
+  | 'totalLivingExpenses'
+  | 'categoryExpenses'
+  | 'healthcareOOP'
+  | 'preMedicareHealthcareCost'
+  | 'irmaaSurcharges';
 
 export type ActualTrackingState = Record<number, YearActualsRecord>;
 

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { PlanSyncService } from '../PlanSyncService';
 import { AuthService } from '../../auth/AuthService';
+import type { ActualExpense } from '../../types/expenses';
 import { DEFAULT_CHARITY_SETTINGS, AppStateInputs } from '../../../types';
 
 describe('PlanSyncService', () => {
@@ -119,6 +120,79 @@ describe('PlanSyncService', () => {
     expect(requestBody.inputs.monteCarloSettings.activeCmaProfileId).toBe('vanguard-2026');
     expect(requestBody.inputs.monteCarloSettings.customCmaProfiles).toHaveLength(1);
     expect(requestBody.inputs.monteCarloSettings.customCmaProfiles[0].id).toBe('custom-imported-2027');
+  });
+
+  describe('calculated actuals totals', () => {
+    const inputs = (spending: number, extra: object = {}) => ({
+      isConfigured: true,
+      portfolio: { yourPreTaxIRA: 500000 },
+      actualTracking: {
+        2026: { year: 2026, loggedTotalSpending: spending, totalLivingExpenses: spending, ...extra },
+      },
+    });
+
+    const signIn = (cloudInputs: object, revision: number) => {
+      vi.spyOn(AuthService, 'isAuthenticated').mockReturnValue(true);
+      vi.spyOn(AuthService, 'getIdToken').mockResolvedValue('token');
+      vi.spyOn(AuthService, 'getSession').mockReturnValue(null);
+      const fetchMock = vi.fn(async (url: string) => ({
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/plan')
+            ? { plan: { inputs: cloudInputs, savedPlans: [], customScenarios: [], revision } }
+            : { worksheets: [] },
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+      return fetchMock;
+    };
+
+    const local = () => JSON.parse(mockStorage.retirement_planner_inputs);
+    const storeLocal = (value: object) => (mockStorage.retirement_planner_inputs = JSON.stringify(value));
+
+    it('raises no conflict when the copies differ only in totals', async () => {
+      storeLocal(inputs(50000));
+      signIn(inputs(49000), 3);
+      expect((await PlanSyncService.syncPlanNow()).action).toBe('up-to-date');
+      expect(local().actualTracking[2026].loggedTotalSpending).toBe(50000);
+    });
+
+    it('still raises one when a figure typed by hand differs', async () => {
+      storeLocal(inputs(50000, { magi: 1 }));
+      signIn(inputs(49000, { magi: 2 }), 3);
+      expect((await PlanSyncService.syncPlanNow()).action).toBe('conflict');
+    });
+
+    /** Sync a new browser, which downloads the cloud plan and so always recalculates the totals. */
+    const downloadWithLoader = async (load: Parameters<typeof PlanSyncService.startAutoRefresh>[0]) => {
+      storeLocal({ isConfigured: false });
+      signIn(inputs(100), 3);
+      vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn(), visibilityState: 'visible' });
+      window.addEventListener = vi.fn();
+      window.removeEventListener = vi.fn();
+      const stop = PlanSyncService.startAutoRefresh(load);
+      const result = await PlanSyncService.syncPlanNow();
+      stop();
+      return result;
+    };
+    const expense = { expenseId: 'a', date: '2026-12-01', amount: 250, category: 'Living', name: 'Food' } as ActualExpense;
+
+    it('recalculates recorded years after a sync', async () => {
+      await downloadWithLoader(async (year) => ({ expenses: year === 2026 ? [expense] : [], confirmed: true }));
+      expect(local().actualTracking[2026].loggedTotalSpending).toBe(250);
+    });
+
+    it('leaves the totals alone when the expenses are not confirmed or fail to load', async () => {
+      await downloadWithLoader(async () => ({ expenses: [expense], confirmed: false }));
+      expect(local().actualTracking[2026].loggedTotalSpending).toBe(100);
+
+      for (const key of Object.keys(mockStorage)) delete mockStorage[key];
+      const result = await downloadWithLoader(async () => {
+        throw new Error('offline');
+      });
+      expect(result.action).toBe('downloaded');
+      expect(local().actualTracking[2026].loggedTotalSpending).toBe(100);
+    });
   });
 
   it('correctly detects meaningful vs empty plan data', () => {

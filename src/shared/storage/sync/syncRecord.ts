@@ -18,6 +18,8 @@ export interface SyncRecord<T> {
   writeLocal: (content: T, remote: RemoteRecord<T>) => void;
   /** Returns the new revision. Throws RevisionConflictError when the cloud has moved on. */
   push: (content: T, baseRevision: number) => Promise<number>;
+  /** The part of the content that decides whether two copies differ. All of it, if not given. */
+  compare?: (content: T) => unknown;
 }
 
 export interface SyncConflict<T = unknown> {
@@ -60,18 +62,24 @@ export async function syncRecord<T>(
   remote: RemoteRecord<T> | null,
   isRetry = false
 ): Promise<SyncResult<T>> {
-  const meta = readMeta(record.id);
+  const fingerprintOf = (content: T) => fingerprint(record.compare ? record.compare(content) : content);
+  let meta = readMeta(record.id);
   const local = record.readLocal(remote);
-  const localFingerprint = fingerprint(local.content);
+  const localFingerprint = fingerprintOf(local.content);
+  // A fingerprint of the whole content was stored before the record compared only part of it
+  if (record.compare && meta.fingerprint === fingerprint(local.content)) {
+    meta = { ...meta, fingerprint: localFingerprint };
+    writeMeta(record.id, meta);
+  }
   const decision = decideSync({
     meta,
     localFingerprint,
     localHasData: local.hasData,
-    remote: remote && { fingerprint: fingerprint(remote.content), revision: remote.revision, hasData: remote.hasData },
+    remote: remote && { fingerprint: fingerprintOf(remote.content), revision: remote.revision, hasData: remote.hasData },
   });
 
   const upload = async (content: T, baseRevision: number): Promise<SyncResult<T>> => {
-    const sent = fingerprint(content);
+    const sent = fingerprintOf(content);
     writeMeta(record.id, withSentFingerprint(readMeta(record.id), sent));
     try {
       const revision = await record.push(content, baseRevision);
@@ -96,7 +104,7 @@ export async function syncRecord<T>(
   if (remote.legacy) return upload(record.readLocal(remote).content, remote.revision);
 
   if (decision === 'download' || decision === 'adopt') {
-    writeMeta(record.id, { revision: remote.revision, fingerprint: fingerprint(remote.content) });
+    writeMeta(record.id, { revision: remote.revision, fingerprint: fingerprintOf(remote.content) });
   }
   return decision === 'download' ? { action: 'downloaded', updatedBy: remote.updatedBy } : { action: 'none' };
 }

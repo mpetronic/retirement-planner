@@ -1,6 +1,7 @@
 /** Plain-language summaries of how two versions of a synced record differ, for the conflict dialog. */
 import { CATEGORY_GROUPS } from '../../../constants/taxWorksheetCategories';
-import { TaxWorksheet, TaxWorksheetCategoryId } from '../../../types';
+import { ActualTrackingState, TaxWorksheet, TaxWorksheetCategoryId } from '../../../types';
+import { stripCalculatedTotals } from '../../../utils/actualsRecord';
 import { stableStringify } from './syncState';
 
 export interface Difference {
@@ -38,6 +39,38 @@ function humanize(key: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+const ACRONYMS = /\b(ira|oop|magi|irmaa|cpi)\b/gi;
+
+function showValue(value: unknown): string {
+  if (value === undefined) return 'not set';
+  if (typeof value === 'number') return value.toLocaleString('en-US', { maximumFractionDigits: 4 });
+  return String(value);
+}
+
+/** One line for each figure typed by hand that differs, with both values. */
+function describeActualsDifferences(local: unknown, remote: unknown): Difference[] {
+  // Category amounts are listed one by one
+  const flattenRecord = (record: Fields = {}): Fields => {
+    const { categoryExpenses, ...fields } = record;
+    return { ...fields, ...(categoryExpenses as Fields | undefined) };
+  };
+  const mine = stripCalculatedTotals(local as ActualTrackingState);
+  const theirs = stripCalculatedTotals(remote as ActualTrackingState);
+
+  return changedKeys(mine, theirs).flatMap((year) => {
+    const a = flattenRecord(mine[year]);
+    const b = flattenRecord(theirs[year]);
+    return changedKeys(a, b)
+      .filter((field) => field !== 'year')
+      .map((field) => ({
+        key: `actualTracking.${year}.${field}`,
+        label: `${PLAN_FIELD_LABELS.actualTracking}, ${year}: ${humanize(field).replace(ACRONYMS, (w) => w.toUpperCase())}`,
+        local: showValue(a[field]),
+        remote: showValue(b[field]),
+      }));
+  });
+}
+
 export function describePlanDifferences(
   local: { inputs: object; savedPlans: unknown; customScenarios: unknown },
   remote: { inputs: object; savedPlans: unknown; customScenarios: unknown }
@@ -47,10 +80,12 @@ export function describePlanDifferences(
     savedPlans: plan.savedPlans,
     customScenarios: plan.customScenarios,
   });
-  return changedKeys(flatten(local), flatten(remote)).map((key) => ({
-    key,
-    label: PLAN_FIELD_LABELS[key] ?? humanize(key),
-  }));
+  const mine = flatten(local);
+  const theirs = flatten(remote);
+  return changedKeys(mine, theirs).flatMap((key) => {
+    if (key === 'actualTracking') return describeActualsDifferences(mine[key], theirs[key]);
+    return [{ key, label: PLAN_FIELD_LABELS[key] ?? humanize(key) }];
+  });
 }
 
 function summarizeRows(worksheet: TaxWorksheet, id: TaxWorksheetCategoryId): string {

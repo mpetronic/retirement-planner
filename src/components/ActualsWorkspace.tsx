@@ -46,7 +46,8 @@ import {
   Upload,
   FileSpreadsheet,
 } from 'lucide-react';
-import { getStorageAdapter, fetchAllExpensesForExport } from '../shared/storage';
+import { getStorageAdapter, fetchAllExpensesForExport, loadYearExpenses } from '../shared/storage';
+import { buildRecordFromLogged, createBlankYearRecord, refreshYearTotals } from '../utils/actualsRecord';
 import { ActualExpense } from '../shared/types/expenses';
 import { getExpenseLineItemIdentity } from '../utils/expenseLineItem';
 import {
@@ -69,7 +70,7 @@ import { ImportExpensesModal } from './ImportExpensesModal';
 import { BulkEditExpensesModal } from './BulkEditExpensesModal';
 import { BudgetProgressBar } from './BudgetProgressBar';
 import { BudgetTrackerChart } from './BudgetTrackerChart';
-import { MONTHS_PER_YEAR, computeBudgetTracker, summarizeLoggedSpending } from '../utils/budgetTracker';
+import { MONTHS_PER_YEAR, computeBudgetTracker } from '../utils/budgetTracker';
 import { CloudAuthModal } from './CloudAuthModal';
 
 ChartJS.register(...registerables);
@@ -163,6 +164,8 @@ export const ActualsWorkspace: React.FC<ActualsWorkspaceProps> = ({
   const [allYearLoggedExpenses, setAllYearLoggedExpenses] = useState<ActualExpense[]>([]);
   // Money paid for others. Kept apart from the lists above so no spending total can include it.
   const [allYearReimbursableExpenses, setAllYearReimbursableExpenses] = useState<ActualExpense[]>([]);
+  // The year whose list the cloud confirmed, so that an empty list means no expenses
+  const [confirmedYear, setConfirmedYear] = useState<number | null>(null);
   const [isLoadingExpenses, setIsLoadingExpenses] = useState<boolean>(false);
   const [selectedMonthFilter, setSelectedMonthFilter] = useState<number | null>(null);
   const [expensesDisplayMode, setExpensesDisplayMode] = useState<'table' | 'tracker' | 'none'>('table');
@@ -227,12 +230,13 @@ export const ActualsWorkspace: React.FC<ActualsWorkspaceProps> = ({
     setIsLoadingExpenses(true);
     try {
       const adapter = getStorageAdapter();
-      const [allStoredExps, cats] = await Promise.all([
-        adapter.getExpenses(selectedYear),
+      const [{ expenses: allStoredExps, confirmed }, cats] = await Promise.all([
+        loadYearExpenses(selectedYear),
         adapter.getCategories().catch(() => []),
       ]);
       const allExps = excludeReimbursable(allStoredExps);
       setAllYearLoggedExpenses(allExps);
+      setConfirmedYear(confirmed ? selectedYear : null);
       setAllYearReimbursableExpenses(allStoredExps.filter(isReimbursableExpense));
       const filtered = selectedMonthFilter
         ? allExps.filter((exp) => {
@@ -503,54 +507,13 @@ export const ActualsWorkspace: React.FC<ActualsWorkspaceProps> = ({
 
   // Active year record or defaults
   const activeRecord: YearActualsRecord = useMemo(() => {
-    return actualTracking[selectedYear] || {
-      year: selectedYear,
-      equityReturnRate: null,
-      fixedIncomeReturnRate: null,
-      cpiInflationRate: null,
-      healthcareInflationRate: null,
-      totalLivingExpenses: null,
-      categoryExpenses: {},
-      healthcareOOP: null,
-      irmaaSurcharges: null,
-      preMedicareHealthcareCost: null,
-      medicareBasePremiums: null,
-      earnedSalaryYou: null,
-      earnedSalaryWife: null,
-      charitableTithe: null,
-      magi: null,
-      totalIncomeTax: null,
-      endYourPreTaxIRA: null,
-      endYourRothIRA: null,
-      endYourTaxableBrokerage: null,
-      endYourTaxableBasis: null,
-      endYourCash: null,
-      endWifePreTaxIRA: null,
-      endWifeRothIRA: null,
-      endWifeTaxableBrokerage: null,
-      endWifeTaxableBasis: null,
-      endWifeCash: null,
-    };
+    return actualTracking[selectedYear] || createBlankYearRecord(selectedYear);
   }, [actualTracking, selectedYear]);
 
   // Active ledger row for selected year
   const activeLedgerRow = useMemo(() => {
     return ledger.find((r) => r.year === selectedYear);
   }, [ledger, selectedYear]);
-
-  // Fold the full year of logged expenses (never the month-filtered list) into the year's actuals record
-  const buildRecordFromLogged = useCallback((record: YearActualsRecord, expenses: ActualExpense[]): YearActualsRecord => {
-    const s = summarizeLoggedSpending(expenses);
-    return {
-      ...record,
-      loggedTotalSpending: Math.round(s.total),
-      totalLivingExpenses: Math.round(s.living),
-      categoryExpenses: s.livingByCategory,
-      healthcareOOP: s.healthcareOOP > 0 ? Math.round(s.healthcareOOP) : record.healthcareOOP,
-      preMedicareHealthcareCost: s.premiums > 0 ? Math.round(s.premiums) : record.preMedicareHealthcareCost,
-      irmaaSurcharges: s.irmaa > 0 ? Math.round(s.irmaa) : record.irmaaSurcharges,
-    };
-  }, []);
 
   const handleSyncActualsToRecord = () => {
     onUpdateActuals({
@@ -561,21 +524,17 @@ export const ActualsWorkspace: React.FC<ActualsWorkspaceProps> = ({
 
   // Keep the stored record equal to the logged expenses whenever they change (import, edit, delete, bulk edit)
   useEffect(() => {
-    if (allYearLoggedExpenses.length === 0) return;
     // Ignore a stale list from a previously selected year while the new year is still loading
     const yearPrefix = `${selectedYear}-`;
     if (allYearLoggedExpenses.some((e) => !e.date?.startsWith(yearPrefix))) return;
-    const next = buildRecordFromLogged(activeRecord, allYearLoggedExpenses);
-    const changed =
-      next.loggedTotalSpending !== activeRecord.loggedTotalSpending ||
-      next.totalLivingExpenses !== activeRecord.totalLivingExpenses ||
-      next.healthcareOOP !== activeRecord.healthcareOOP ||
-      next.preMedicareHealthcareCost !== activeRecord.preMedicareHealthcareCost ||
-      next.irmaaSurcharges !== activeRecord.irmaaSurcharges;
-    if (changed) {
-      onUpdateActuals({ ...actualTracking, [selectedYear]: next });
+    const next = refreshYearTotals(actualTracking, selectedYear, {
+      expenses: allYearLoggedExpenses,
+      confirmed: confirmedYear === selectedYear,
+    });
+    if (next !== actualTracking) {
+      onUpdateActuals(next);
     }
-  }, [allYearLoggedExpenses, activeRecord, actualTracking, selectedYear, buildRecordFromLogged, onUpdateActuals]);
+  }, [allYearLoggedExpenses, confirmedYear, actualTracking, selectedYear, onUpdateActuals]);
 
   const handleDownloadDbExpensesSpreadsheet = async () => {
     // Localhost reads the local browser database, so no cloud sign-in is needed

@@ -260,6 +260,22 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
     return this.localAdapter.getExpenses(year, month);
   }
 
+  /**
+   * A year of expenses, saying whether the cloud answered. Unconfirmed expenses are the local copy,
+   * which may be incomplete.
+   */
+  async getExpensesWithStatus(year: number): Promise<{ expenses: ActualExpense[]; confirmed: boolean }> {
+    let confirmed = false;
+    if (typeof window !== 'undefined' && navigator.onLine && AuthService.isAuthenticated()) {
+      try {
+        confirmed = await this.syncExpensesFromCloud(year);
+      } catch (err) {
+        console.warn('Expense cloud sync failed, using local cache:', err);
+      }
+    }
+    return { expenses: await this.localAdapter.getExpenses(year), confirmed };
+  }
+
   /** Expenses already cached on this device; never contacts the cloud. */
   async getCachedExpenses(year: number, month?: number): Promise<ActualExpense[]> {
     return this.localAdapter.getExpenses(year, month);
@@ -314,13 +330,14 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
     await this.mergeRemoteExpenses(remoteDay, pendingIds);
   }
 
-  private async syncExpensesFromCloud(year: number, month?: number): Promise<void> {
-    if (this.isSyncingExpenses) return;
+  /** Returns false when the local copy could not be brought up to date. */
+  private async syncExpensesFromCloud(year: number, month?: number): Promise<boolean> {
+    if (this.isSyncingExpenses) return false;
     this.isSyncingExpenses = true;
 
     try {
       const headers = await this.getAuthHeaders();
-      if (!headers) return;
+      if (!headers) return false;
 
       let url = `${this.getApiEndpoint()}/api/expenses?year=${year}`;
       if (month !== undefined) {
@@ -332,7 +349,7 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
         headers,
       });
 
-      if (!response.ok) return;
+      if (!response.ok) return false;
 
       const data = await response.json();
       const remoteExpenses: ActualExpense[] = Array.isArray(data)
@@ -357,6 +374,7 @@ export class AwsCloudStorageAdapter implements StorageAdapter {
 
       // 3. Save / update authoritative remote expenses, preserving newer local edits
       await this.mergeRemoteExpenses(remoteExpenses, pendingIds);
+      return true;
     } finally {
       this.isSyncingExpenses = false;
     }
