@@ -52,7 +52,8 @@ export type TaxWorksheetTotals = Record<TaxWorksheetCategoryId, number>;
 const CATEGORY_IDS: TaxWorksheetCategoryId[] = [
   'wages', 'pension', 'socialSecurity', 'iraWithdrawals', 'rothConversions',
   'taxableInterest', 'treasuryInterest', 'taxExemptInterest', 'ordinaryDividends', 'qualifiedDividends',
-  'shortTermGains', 'longTermGains', 'capitalLossCarryover', 'otherIncome',
+  'shortTermGains', 'shortTermLosses', 'shortTermLossCarryover',
+  'longTermGains', 'longTermLosses', 'capitalLossCarryover', 'otherIncome',
   'hsaContributions', 'iraContributions', 'qcds',
   'propertyTaxes', 'mortgageInterest', 'charitableGifts',
   'federalWithholding', 'federalEstimated', 'stateWithholding', 'stateEstimated',
@@ -158,28 +159,75 @@ export function buildTaxWorksheetContext(
   };
 }
 
+/** Capital results for the year. Losses and carryovers may be entered with either sign. */
+export interface CapitalGainsInput {
+  shortTermGains: number;
+  shortTermLosses: number;
+  shortTermLossCarryover: number;
+  longTermGains: number;
+  longTermLosses: number;
+  longTermLossCarryover: number;
+}
+
 export interface CapitalGainsNetting {
+  /** Short-term gains less short-term losses and carryover. Negative is a loss. */
+  shortTermNet: number;
+  longTermNet: number;
+  /** Loss on one side used against the gain on the other. */
+  crossOffset: number;
   /** Net short-term gain, taxed as ordinary income. */
   ordinaryGain: number;
   /** Net long-term gain, taxed at capital gains rates. */
   preferentialGain: number;
+  /** Short-term and long-term loss left after all gains are offset. */
+  shortTermLoss: number;
+  longTermLoss: number;
   /** Net loss deducted against ordinary income this year. */
   lossDeduction: number;
-  lossCarryforward: number;
 }
 
-/** Nets short-term and long-term results. The prior-year carryover is treated as a long-term loss. */
-export function netCapitalGains(shortTerm: number, longTerm: number, priorLossCarryover: number): CapitalGainsNetting {
-  const netLongTerm = longTerm - Math.abs(priorLossCarryover);
-  const total = shortTerm + netLongTerm;
+/** Schedule D netting: each term against itself first, then a remaining loss against the other term. */
+export function netCapitalGains(input: CapitalGainsInput): CapitalGainsNetting {
+  const shortTermNet =
+    input.shortTermGains - Math.abs(input.shortTermLosses) - Math.abs(input.shortTermLossCarryover);
+  const longTermNet =
+    input.longTermGains - Math.abs(input.longTermLosses) - Math.abs(input.longTermLossCarryover);
 
-  if (total < 0) {
-    const lossDeduction = Math.min(-total, CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT);
-    return { ordinaryGain: 0, preferentialGain: 0, lossDeduction, lossCarryforward: -total - lossDeduction };
-  }
+  const shortGain = Math.max(0, shortTermNet);
+  const longGain = Math.max(0, longTermNet);
+  const shortLossBefore = Math.max(0, -shortTermNet);
+  const longLossBefore = Math.max(0, -longTermNet);
+  const shortLossUsed = Math.min(shortLossBefore, longGain);
+  const longLossUsed = Math.min(longLossBefore, shortGain);
 
-  const preferentialGain = Math.max(0, Math.min(netLongTerm, total));
-  return { ordinaryGain: total - preferentialGain, preferentialGain, lossDeduction: 0, lossCarryforward: 0 };
+  const shortTermLoss = shortLossBefore - shortLossUsed;
+  const longTermLoss = longLossBefore - longLossUsed;
+  return {
+    shortTermNet,
+    longTermNet,
+    crossOffset: shortLossUsed + longLossUsed,
+    ordinaryGain: shortGain - longLossUsed,
+    preferentialGain: longGain - shortLossUsed,
+    shortTermLoss,
+    longTermLoss,
+    lossDeduction: Math.min(shortTermLoss + longTermLoss, CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT),
+  };
+}
+
+/**
+ * What carries to next year, by term. As on the IRS Capital Loss Carryover Worksheet, only the part of
+ * the deduction that had income to offset counts as used, and it comes out of short-term loss first.
+ */
+export function carryCapitalLosses(netting: CapitalGainsNetting, incomeAfterDeductions: number) {
+  const lossUsed = Math.min(
+    netting.lossDeduction,
+    Math.max(0, incomeAfterDeductions + netting.lossDeduction)
+  );
+  return {
+    lossUsed,
+    shortTermCarryforward: Math.max(0, netting.shortTermLoss - lossUsed),
+    longTermCarryforward: netting.longTermLoss - Math.max(0, lossUsed - netting.shortTermLoss),
+  };
 }
 
 export interface TaxReturnResult {
@@ -216,6 +264,12 @@ export interface TaxReturnResult {
   netCapitalGain: number;
   /** Net capital loss deducted against ordinary income. */
   capitalLossDeduction: number;
+  /** How short-term and long-term results were netted. */
+  capitalNetting: CapitalGainsNetting;
+  /** Part of the deduction that counts as used; less than the deduction when there was no income for it. */
+  capitalLossUsed: number;
+  shortTermLossCarryforward: number;
+  longTermLossCarryforward: number;
   /** HSA and deductible IRA contributions subtracted from income. */
   adjustments: number;
   deduction: number;
@@ -278,7 +332,14 @@ export function computeTaxReturn(
   const { taxYear, federal, isSingle, yourAge, wifeAge, stateCode, localTaxRate } = context;
   const filerCount = isSingle ? 1 : 2;
 
-  const gains = netCapitalGains(totals.shortTermGains, totals.longTermGains, totals.capitalLossCarryover);
+  const gains = netCapitalGains({
+    shortTermGains: totals.shortTermGains,
+    shortTermLosses: totals.shortTermLosses,
+    shortTermLossCarryover: totals.shortTermLossCarryover,
+    longTermGains: totals.longTermGains,
+    longTermLosses: totals.longTermLosses,
+    longTermLossCarryover: totals.capitalLossCarryover,
+  });
   const qualifiedDividends = Math.min(totals.qualifiedDividends, totals.ordinaryDividends);
   const nonQualifiedDividends = totals.ordinaryDividends - qualifiedDividends;
   const qcd = Math.min(totals.qcds, totals.iraWithdrawals, federal.rules.qcdAnnualLimit * filerCount);
@@ -356,6 +417,7 @@ export function computeTaxReturn(
   const baseDeduction = totalDeduction - seniorDeduction;
 
   const taxableIncome = Math.max(0, agi - totalDeduction);
+  const carried = carryCapitalLosses(gains, agi - totalDeduction);
   const preferentialTaxableIncome = Math.min(preferentialIncome, taxableIncome);
   const ordinaryTaxableIncome = taxableIncome - preferentialTaxableIncome;
   const { ordinaryTax, ltcgTax } = calculateFedTaxWithLTCG(
@@ -419,7 +481,11 @@ export function computeTaxReturn(
     taxableIncome,
     ordinaryTaxableIncome,
     preferentialTaxableIncome,
-    capitalLossCarryforward: gains.lossCarryforward,
+    capitalLossCarryforward: carried.shortTermCarryforward + carried.longTermCarryforward,
+    capitalNetting: gains,
+    capitalLossUsed: carried.lossUsed,
+    shortTermLossCarryforward: carried.shortTermCarryforward,
+    longTermLossCarryforward: carried.longTermCarryforward,
     federalOrdinaryTax: ordinaryTax,
     capitalGainsTax: ltcgTax,
     niitTax,

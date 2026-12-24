@@ -5,6 +5,8 @@ import {
   createTaxWorksheet,
   evaluateTaxWorksheet,
   netCapitalGains,
+  carryCapitalLosses,
+  type CapitalGainsInput,
   sumTaxWorksheet,
   toCalculationWorksheet,
 } from './taxWorksheetEngine';
@@ -156,26 +158,73 @@ describe('toCalculationWorksheet', () => {
 });
 
 describe('netCapitalGains', () => {
+  const net = (amounts: Partial<CapitalGainsInput>) =>
+    netCapitalGains({
+      shortTermGains: 0,
+      shortTermLosses: 0,
+      shortTermLossCarryover: 0,
+      longTermGains: 0,
+      longTermLosses: 0,
+      longTermLossCarryover: 0,
+      ...amounts,
+    });
+  const AMPLE_INCOME = 100000;
+
   it('keeps short-term and long-term gains separate when both are positive', () => {
-    expect(netCapitalGains(2000, 5000, 0)).toMatchObject({ ordinaryGain: 2000, preferentialGain: 5000 });
+    expect(net({ shortTermGains: 2000, longTermGains: 5000 })).toMatchObject({
+      ordinaryGain: 2000,
+      preferentialGain: 5000,
+      lossDeduction: 0,
+    });
+  });
+
+  it('nets each term against its own losses and carryover first', () => {
+    expect(
+      net({ shortTermGains: 9000, shortTermLosses: 2000, shortTermLossCarryover: 1000, longTermGains: 8000, longTermLosses: 3000 })
+    ).toMatchObject({ shortTermNet: 6000, longTermNet: 5000, ordinaryGain: 6000, preferentialGain: 5000, crossOffset: 0 });
   });
 
   it('offsets a short-term loss against long-term gains', () => {
-    expect(netCapitalGains(-2000, 5000, 0)).toMatchObject({ ordinaryGain: 0, preferentialGain: 3000 });
+    expect(net({ shortTermLosses: 2000, longTermGains: 5000 })).toMatchObject({
+      ordinaryGain: 0,
+      preferentialGain: 3000,
+      crossOffset: 2000,
+    });
   });
 
   it('offsets a long-term loss against short-term gains', () => {
-    expect(netCapitalGains(5000, -2000, 0)).toMatchObject({ ordinaryGain: 3000, preferentialGain: 0 });
+    expect(net({ shortTermGains: 5000, longTermLosses: 2000 })).toMatchObject({
+      ordinaryGain: 3000,
+      preferentialGain: 0,
+      crossOffset: 2000,
+    });
   });
 
-  it('limits the deductible net loss and carries the rest forward', () => {
-    const loss = 10000;
-    expect(netCapitalGains(0, 0, loss)).toEqual({
-      ordinaryGain: 0,
-      preferentialGain: 0,
-      lossDeduction: CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT,
-      lossCarryforward: loss - CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT,
+  it('takes a loss typed with a minus sign as a loss, and a negative gain too', () => {
+    expect(net({ shortTermLosses: -2000 }).shortTermLoss).toBe(2000);
+    expect(net({ longTermGains: -4000 }).longTermLoss).toBe(4000);
+  });
+
+  it.each([
+    ['only long-term loss', { longTermLossCarryover: 10000 }, 0, 7000],
+    ['only short-term loss', { shortTermLosses: 10000 }, 7000, 0],
+    ['short-term used first', { shortTermLosses: 2000, longTermLosses: 5000 }, 0, 4000],
+    ['both left over', { shortTermLosses: 5000, longTermLosses: 5000 }, 2000, 5000],
+  ])('limits the deduction and carries the rest by term: %s', (_name, amounts, shortTerm, longTerm) => {
+    const netting = net(amounts);
+    expect(netting.lossDeduction).toBe(CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT);
+    expect(carryCapitalLosses(netting, AMPLE_INCOME)).toEqual({
+      lossUsed: CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT,
+      shortTermCarryforward: shortTerm,
+      longTermCarryforward: longTerm,
     });
+  });
+
+  it('carries more forward when there was too little income to use the deduction', () => {
+    const netting = net({ longTermLosses: 10000 });
+    // Deductions exceed income by 2,000 after the 3,000 loss, so only 1,000 of it did any good
+    expect(carryCapitalLosses(netting, -2000)).toMatchObject({ lossUsed: 1000, longTermCarryforward: 9000 });
+    expect(carryCapitalLosses(netting, -50000)).toMatchObject({ lossUsed: 0, longTermCarryforward: 10000 });
   });
 });
 

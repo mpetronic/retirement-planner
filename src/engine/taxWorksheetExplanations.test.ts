@@ -5,6 +5,7 @@ import {
   explainAddedIrmaa,
   explainAddedTax,
   explainBalance,
+  explainCapitalGains,
   explainMagi,
   explainPayments,
   explainRoom,
@@ -108,9 +109,37 @@ describe('worksheet explanations', () => {
   it('shows the limit on a capital loss deduction', () => {
     const loss = makeWorksheet({ longTermGains: -10000 });
     const result = evaluateTaxWorksheet(INPUTS, loss);
-    const line = explainMagi(result.totals, result.baseline).lines.find((l) => l.label.startsWith('Capital loss'));
-    expect(line?.label).toContain('limit $3,000 a year');
+    const line = explainMagi(result.totals, result.baseline).lines.find((l) => l.label.startsWith('Net capital loss'));
+    expect(line?.label).toContain('$3,000 limit a year');
     expect(line?.amount).toBe(-3000);
+  });
+
+  it('shows each step of netting a loss, the deduction and what carries forward', () => {
+    const result = evaluateTaxWorksheet(
+      INPUTS,
+      makeWorksheet({ wages: 100000, shortTermGains: 2000, longTermLosses: 9000 })
+    );
+    const { lines, note } = explainCapitalGains(result.totals, result.baseline);
+    const amount = (start: string) => lines.find((l) => l.label.startsWith(start))?.amount;
+
+    expect(amount('Net short-term result')).toBe(2000);
+    expect(amount('Net long-term result')).toBe(-9000);
+    expect(amount('Net capital loss')).toBe(-7000);
+    expect(amount('Deducted against ordinary income')).toBe(3000);
+    expect(amount('Amount counted against your carryover')).toBe(3000);
+    expect(amount('Short-term loss carried')).toBe(0);
+    expect(amount('Long-term loss carried')).toBe(4000);
+    expect(note).toContain('$2,000 of long-term loss offset short-term gain');
+  });
+
+  it('separates the deduction from what counts against the carryover when income is too low', () => {
+    const result = evaluateTaxWorksheet(INPUTS, makeWorksheet({ longTermLosses: 7000 }));
+    const { lines } = explainCapitalGains(result.totals, result.baseline);
+    const amount = (start: string) => lines.find((l) => l.label.startsWith(start))?.amount;
+
+    expect(amount('Deducted against ordinary income')).toBe(3000);
+    expect(amount('Amount counted against your carryover')).toBe(result.baseline.capitalLossUsed);
+    expect(result.baseline.capitalLossUsed).toBeLessThan(3000);
   });
 
   it('breaks the standard deduction into its base and age additions', () => {

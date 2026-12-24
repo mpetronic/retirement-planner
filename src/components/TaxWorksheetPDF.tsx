@@ -1,22 +1,27 @@
 import React from 'react';
 import { Document, Page, Text, View, StyleSheet } from '@react-pdf/renderer';
-import { formatLedgerMoney, type LedgerBlock, type TaxLedger } from '../engine/taxWorksheetLedger';
+import { formatLedgerMoney, type LedgerBlock, type LedgerSection, type TaxLedger } from '../engine/taxWorksheetLedger';
+
+const BODY_FONT_SIZE = 8.5;
+/** The font size goes with it: react-pdf works a line height out from the size set beside it. */
+const BODY_SPACING = { fontSize: BODY_FONT_SIZE, lineHeight: 1.35 };
 
 const styles = StyleSheet.create({
   page: {
     fontFamily: 'Helvetica',
-    fontSize: 8.5,
-    lineHeight: 1.35,
+    fontSize: BODY_FONT_SIZE,
     paddingTop: 35,
     paddingHorizontal: 35,
     paddingBottom: 50,
     color: '#1e293b',
     backgroundColor: '#ffffff',
   },
-  header: { borderBottomWidth: 1, borderBottomColor: '#cbd5e1', paddingBottom: 8, marginBottom: 12 },
+  // The line height is set on the header and sections, not the page: the footer's page number is not
+  // printed, and pushes the footer off the page, if it inherits one
+  header: { ...BODY_SPACING,borderBottomWidth: 1, borderBottomColor: '#cbd5e1', paddingBottom: 8, marginBottom: 12 },
   title: { fontSize: 17, fontFamily: 'Helvetica-Bold', color: '#0f172a', marginBottom: 4 },
   subtitle: { fontSize: 8, color: '#64748b', marginTop: 4 },
-  section: { marginBottom: 12 },
+  section: { ...BODY_SPACING, marginBottom: 12 },
   sectionTitle: {
     fontSize: 11,
     fontFamily: 'Helvetica-Bold',
@@ -157,16 +162,45 @@ const Block: React.FC<{ block: LedgerBlock; lead?: React.ReactNode }> = ({ block
   }
 
   // A long table may split across pages, but never right after its heading
+  // The rows are not wrapped in a view of their own: react-pdf squashes them flat when such a view
+  // starts too near the bottom of a page to hold its first part.
   return (
-    <View style={{ marginBottom: 8 }}>
+    <>
       <View wrap={false}>
         {lead}
         {header}
         {block.rows.slice(0, LEAD_ROWS).map(renderRow)}
       </View>
       {block.rows.slice(LEAD_ROWS).map((row, index) => renderRow(row, index + LEAD_ROWS))}
-    </View>
+      <View style={{ height: 8 }} />
+    </>
   );
+};
+
+/**
+ * The blocks of a section. The section title and any headings are handed to the block that follows them,
+ * so that none of them can be left alone at the bottom of a page.
+ */
+const renderSection = (section: LedgerSection) => {
+  const elements: React.ReactNode[] = [];
+  let lead: React.ReactNode[] = [
+    <Text key="title" style={styles.sectionTitle}>
+      {section.title}
+    </Text>,
+  ];
+  section.blocks.forEach((block, index) => {
+    if (block.kind === 'text' && block.heading && index < section.blocks.length - 1) {
+      lead.push(
+        <Text key={index} style={[styles.text, styles.headingText]}>
+          {block.text}
+        </Text>
+      );
+      return;
+    }
+    elements.push(<Block key={index} block={block} lead={lead.length > 0 ? lead : undefined} />);
+    lead = [];
+  });
+  return elements;
 };
 
 export const TaxWorksheetPDF: React.FC<{ ledger: TaxLedger }> = ({ ledger }) => (
@@ -178,13 +212,7 @@ export const TaxWorksheetPDF: React.FC<{ ledger: TaxLedger }> = ({ ledger }) => 
       </View>
       {ledger.sections.map((section) => (
         <View key={section.title} style={styles.section}>
-          {section.blocks.map((block, index) => (
-            <Block
-              key={index}
-              block={block}
-              lead={index === 0 ? <Text style={styles.sectionTitle}>{section.title}</Text> : undefined}
-            />
-          ))}
+          {renderSection(section)}
         </View>
       ))}
       <View style={styles.footer} fixed>

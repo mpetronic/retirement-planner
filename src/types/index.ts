@@ -513,6 +513,10 @@ export type TaxWorksheetCategoryId =
   | 'qualifiedDividends'
   | 'shortTermGains'
   | 'longTermGains'
+  | 'shortTermLosses'
+  | 'longTermLosses'
+  | 'shortTermLossCarryover'
+  /** The long-term carryover. The id predates the short-term and long-term split. */
   | 'capitalLossCarryover'
   | 'otherIncome'
   | 'hsaContributions'

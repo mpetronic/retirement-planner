@@ -20,7 +20,9 @@ import {
   explainAddedIrmaa,
   explainAddedTax,
   explainBalance,
+  explainCapitalGains,
   explainMagi,
+  netCapitalResult,
   explainPayments,
   explainRoom,
   explainTaxableIncome,
@@ -334,7 +336,10 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({
     warnings.push('Qualified dividends exceed ordinary dividends. Ordinary dividends should include the qualified ones.');
   }
   if (baseline.capitalLossCarryforward > 0) {
-    warnings.push(`${money(baseline.capitalLossCarryforward)} of capital loss carries forward to ${taxYear + 1}.`);
+    warnings.push(
+      `${money(baseline.capitalLossCarryforward)} of capital loss carries forward to ${taxYear + 1}: ` +
+        `${money(baseline.shortTermLossCarryforward)} short-term and ${money(baseline.longTermLossCarryforward)} long-term.`
+    );
   }
 
   const withConversion = selected.result;
@@ -367,6 +372,11 @@ export const TaxWorksheetWorkspace: React.FC<TaxWorksheetWorkspaceProps> = ({
   const balanceLabel = (value: number) => (value >= 0 ? `${money(value)} owed` : `${money(-value)} refund`);
 
   const summaryLines: { label: string; value: string; explanation: Explanation }[] = [
+    {
+      label: 'Capital gains and losses',
+      value: money(netCapitalResult(baseline)),
+      explanation: explainCapitalGains(totals, baseline),
+    },
     { label: 'MAGI before converting', value: money(baseline.magi), explanation: explainMagi(totals, baseline) },
     {
       label: 'Taxable income before converting',

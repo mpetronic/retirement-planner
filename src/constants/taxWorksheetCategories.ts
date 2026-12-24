@@ -25,9 +25,17 @@ export const CATEGORY_GROUPS: { title: string; categories: CategoryDefinition[] 
       { id: 'taxExemptInterest', label: 'Tax-exempt interest', hint: 'Municipal bonds. Counts toward IRMAA.' },
       { id: 'ordinaryDividends', label: 'Ordinary dividends', hint: 'Total dividends, including the qualified ones (1099-DIV box 1a)' },
       { id: 'qualifiedDividends', label: 'Qualified portion of those dividends', hint: '1099-DIV box 1b' },
-      { id: 'shortTermGains', label: 'Short-term capital gains', hint: 'Enter a net loss as a negative number' },
-      { id: 'longTermGains', label: 'Long-term capital gains', hint: 'Including fund capital gain distributions. Enter a net loss as negative.' },
-      { id: 'capitalLossCarryover', label: 'Capital loss carried over from last year', hint: 'Enter as a positive number' },
+    ],
+  },
+  {
+    title: 'Capital Gains & Losses',
+    categories: [
+      { id: 'shortTermGains', label: 'Short-term capital gains', hint: 'Assets held one year or less' },
+      { id: 'shortTermLosses', label: 'Short-term capital losses', hint: 'Enter as a positive number' },
+      { id: 'shortTermLossCarryover', label: 'Short-term loss carried over from last year', hint: 'Enter as a positive number' },
+      { id: 'longTermGains', label: 'Long-term capital gains', hint: 'Including fund capital gain distributions' },
+      { id: 'longTermLosses', label: 'Long-term capital losses', hint: 'Enter as a positive number' },
+      { id: 'capitalLossCarryover', label: 'Long-term loss carried over from last year', hint: 'Enter as a positive number' },
     ],
   },
   {

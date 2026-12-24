@@ -11,6 +11,7 @@ import type {
   TaxWorksheetEvaluation,
 } from './taxWorksheetEngine';
 import {
+  explainCapitalGains,
   explainMagi,
   explainPayments,
   explainRoom,
@@ -292,9 +293,19 @@ function stateTaxBlocks(caseLabel: string, r: TaxReturnResult, evaluation: TaxWo
   ];
 }
 
+const hasCapitalActivity = (totals: TaxWorksheetEvaluation['totals']) =>
+  [
+    totals.shortTermGains,
+    totals.shortTermLosses,
+    totals.shortTermLossCarryover,
+    totals.longTermGains,
+    totals.longTermLosses,
+    totals.capitalLossCarryover,
+  ].some((amount) => amount !== 0);
+
 const NOTES = [
   'This is a planning estimate. It leaves out the alternative minimum tax, tax credits and underpayment penalties.',
-  'A capital loss carried over from last year is treated as a long-term loss.',
+  'Short-term and long-term capital losses carry over separately, and the deduction against ordinary income uses short-term loss first.',
   'Municipal bond interest is treated as exempt from state tax, and state retirement income exclusions are split evenly between spouses.',
   'IRMAA is counted for a full year for anyone who will be on Medicare at any point in the surcharge year.',
   'Federal figures are the published figures for the rules year shown in the summary, not inflated estimates.',
@@ -393,7 +404,12 @@ export function buildTaxLedger(
 
   const income: LedgerSection = {
     title: '2. Income, AGI and MAGI',
-    blocks: [{ kind: 'lines', explanation: explainMagi(totals, baseline) }],
+    blocks: [
+      ...(hasCapitalActivity(totals)
+        ? [{ kind: 'lines' as const, explanation: explainCapitalGains(totals, baseline) }]
+        : []),
+      { kind: 'lines', explanation: explainMagi(totals, baseline) },
+    ],
   };
 
   const deductions: LedgerSection = {
@@ -517,8 +533,7 @@ export function buildTaxLedger(
             formatBreakdownChange(row, before, after, formatLedgerMoney),
           ];
         }),
-        boldRows: breakdownRows.flatMap((row, index) => (row.strong ? [index] : [])),
-      },
+        boldRows: breakdownRows.flatMap((row, index) => (row.strong ? [index] : [])),      },
     ],
   };
 

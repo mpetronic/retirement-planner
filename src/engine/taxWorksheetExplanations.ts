@@ -106,7 +106,7 @@ export function explainMagi(totals: TaxWorksheetTotals, r: TaxReturnResult): Exp
       ...term('Net capital gains', r.netCapitalGain),
       ...term('Other income', totals.otherIncome),
       ...term(
-        `Capital loss deducted (limit ${money(CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT)} a year)`,
+        `Net capital loss against ordinary income (${money(CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT)} limit a year)`,
         -r.capitalLossDeduction
       ),
       ...term('HSA and IRA contributions', -r.adjustments),
@@ -116,6 +116,65 @@ export function explainMagi(totals: TaxWorksheetTotals, r: TaxReturnResult): Exp
       { label: 'MAGI', amount: r.magi, total: true },
     ],
     note: `MAGI is AGI plus tax-exempt interest. It is the figure IRMAA looks at.${socialSecurityNote}`,
+  };
+}
+
+/** The net result for the year: gains left after netting, or the whole net loss as a negative. */
+export function netCapitalResult(r: TaxReturnResult): number {
+  const { ordinaryGain, preferentialGain, shortTermLoss, longTermLoss } = r.capitalNetting;
+  return ordinaryGain + preferentialGain - shortTermLoss - longTermLoss;
+}
+
+/** Short-term and long-term netting, the loss used against ordinary income and what carries forward. */
+export function explainCapitalGains(totals: TaxWorksheetTotals, r: TaxReturnResult): Explanation {
+  const n = r.capitalNetting;
+  const side = (name: string, gains: number, losses: number, carryover: number, net: number): ExplanationLine[] => [
+    { label: `${name} gains`, amount: gains },
+    ...term(`${name} losses`, -Math.abs(losses)),
+    ...term(`${name} loss carried over from last year`, -Math.abs(carryover)),
+    { label: `Net ${name.toLowerCase()} result`, amount: net, total: true },
+  ];
+  const netLoss = n.shortTermLoss + n.longTermLoss;
+  const outcome: ExplanationLine[] =
+    netLoss > 0
+      ? [
+          { label: 'Net capital loss', amount: -netLoss, total: true },
+          {
+            label: `Deducted against ordinary income this year (limit ${money(CAPITAL_LOSS_ORDINARY_OFFSET_LIMIT)} a year)`,
+            amount: r.capitalLossDeduction,
+            info: true,
+          },
+          { label: 'Amount counted against your carryover', amount: r.capitalLossUsed, info: true },
+          { label: 'Short-term loss carried to next year', amount: r.shortTermLossCarryforward, info: true },
+          { label: 'Long-term loss carried to next year', amount: r.longTermLossCarryforward, info: true },
+        ]
+      : [
+          { label: 'Net gain taxed as ordinary income (short-term)', amount: n.ordinaryGain, info: true },
+          { label: 'Net gain taxed at capital gains rates (long-term)', amount: n.preferentialGain, info: true },
+        ];
+  const notes = [
+    'Each term is netted against itself first. A loss left on one side then offsets the gain on the other.',
+    ...(n.crossOffset > 0
+      ? [
+          `${money(n.crossOffset)} of ${n.shortTermNet < 0 ? 'short-term' : 'long-term'} loss offset ${
+            n.shortTermNet < 0 ? 'long-term' : 'short-term'
+          } gain.`,
+        ]
+      : []),
+    ...(r.capitalLossUsed < r.capitalLossDeduction
+      ? [
+          `Income was too low to use all of the deduction, so only ${money(r.capitalLossUsed)} counts as used and the rest still carries forward.`,
+        ]
+      : []),
+  ];
+  return {
+    title: 'Capital gains and losses',
+    lines: [
+      ...side('Short-term', totals.shortTermGains, totals.shortTermLosses, totals.shortTermLossCarryover, n.shortTermNet),
+      ...side('Long-term', totals.longTermGains, totals.longTermLosses, totals.capitalLossCarryover, n.longTermNet),
+      ...outcome,
+    ],
+    note: notes.join(' '),
   };
 }
 
